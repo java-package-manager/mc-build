@@ -24,6 +24,8 @@ jobs:
       - name: Build
         run: jpm build
       - name: Make a Minecraft for each platform
+        env:
+          JPM_EXTENSION_CACHE: ${{ runner.temp }}/mc-build
         run: |
           for name in paper-1.21.4 fabric-1.20.1 neoforge-1.21.1 forge-1.20.1; do
             jpm start -- resolve "$name" latest

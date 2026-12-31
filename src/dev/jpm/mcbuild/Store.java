@@ -15,8 +15,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The files mc-build keeps: in {@code ~/.jpm/mc-build} what builds use, which is all that has to be cached, and in
- * {@code ~/.jpm/mc-build-work} what that is made from. Each is made once: under a lock, so that several jpm processes
+ * The files mc-build keeps: in {@link #root} what builds use, and in {@link #work} what that is made
+ * from. Each is made once: under a lock, so that several jpm processes
  * can ask for the same one, and next to its final place, so that one that was interrupted is never taken for complete.
  */
 final class Store {
@@ -38,23 +38,22 @@ final class Store {
     }
 
     /**
-     * The folder of what builds use.
+     * The folder of what builds use: the one jpm gives the extension to cache in, which CI keeps.
      */
     static Path root() {
-        return home().resolve("mc-build");
+        String cache = System.getenv("JPM_EXTENSION_CACHE");
+        if (cache == null || cache.isBlank())
+            throw new McBuildException("JPM_EXTENSION_CACHE is not set: mc-build needs a newer jpm (`jpm upgrade`)");
+        return Path.of(cache).toAbsolutePath();
     }
 
     /**
      * The folder of downloads and steps in between, which nothing needs once a dependency is made.
      */
     static Path work() {
-        return home().resolve("mc-build-work");
-    }
-
-    private static Path home() {
         String home = System.getenv("JPM_HOME");
         Path base = home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".jpm") : Path.of(home);
-        return base.toAbsolutePath();
+        return base.toAbsolutePath().resolve("mc-build-work");
     }
 
     /**

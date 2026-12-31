@@ -97,21 +97,12 @@ stays with the version from then on.
 
 Every Minecraft is made once per machine, for all projects.
 
-| Folder                 | Holds                                                                                           | Size                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `~/.jpm/mc-build`      | what builds use: the patched and mapped jars, their libraries and the names to finish mods with | about 35 MB for each version                   |
-| `~/.jpm/mc-build-work` | downloads and steps in between                                                                  | several times that; can be deleted at any time |
+- `~/.jpm/extension-cache/java-package-manager/mc-build` has what builds use: the patched and mapped jars, their
+  libraries and the names to finish mods with, about 35 MB for each version.
+- `~/.jpm/mc-build-work` has downloads and steps in between. It is several times larger and can be deleted at any time.
 
-In CI, cache the first one. With it and a `project.lock`, a build neither downloads nor patches Minecraft:
-
-```yaml
-- uses: java-package-manager/setup-jpm@v1
-- uses: actions/cache@v6
-  with:
-    path: ~/.jpm/mc-build
-    key: mc-build-${{ runner.os }}-${{ hashFiles('**/project.lock') }}
-    restore-keys: mc-build-${{ runner.os }}-
-```
+[setup-jpm](https://github.com/java-package-manager/setup-jpm) caches the first one in GitHub Actions; elsewhere, cache
+`~/.jpm/extension-cache`. With it and a `project.lock`, a build neither downloads nor patches Minecraft.
 
 ## Limits
 
@@ -127,4 +118,4 @@ In CI, cache the first one. With it and a `project.lock`, a build neither downlo
 - Natives are left out, and libraries are those for Linux on every machine, so that `project.lock` is the same on all.
 
 By building against Minecraft you accept [Mojang's EULA](https://aka.ms/MinecraftEULA). mc-build never uploads or bundles
-Minecraft's classes; do not publish what it puts into `~/.jpm/mc-build` and `~/.jpm/mc-build-work`.
+Minecraft's classes; do not publish what it puts into those folders.
