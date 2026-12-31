@@ -15,7 +15,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The files mc-build keeps, in {@code ~/.jpm/mc-build}. Each is made once: under a lock, so that several jpm processes
+ * The files mc-build keeps: in {@code ~/.jpm/mc-build} what builds use, which is all that has to be cached, and in
+ * {@code ~/.jpm/mc-build-work} what that is made from. Each is made once: under a lock, so that several jpm processes
  * can ask for the same one, and next to its final place, so that one that was interrupted is never taken for complete.
  */
 final class Store {
@@ -37,12 +38,23 @@ final class Store {
     }
 
     /**
-     * The folder of everything mc-build keeps.
+     * The folder of what builds use.
      */
     static Path root() {
+        return home().resolve("mc-build");
+    }
+
+    /**
+     * The folder of downloads and steps in between, which nothing needs once a dependency is made.
+     */
+    static Path work() {
+        return home().resolve("mc-build-work");
+    }
+
+    private static Path home() {
         String home = System.getenv("JPM_HOME");
         Path base = home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".jpm") : Path.of(home);
-        return base.toAbsolutePath().resolve("mc-build");
+        return base.toAbsolutePath();
     }
 
     /**
@@ -56,7 +68,17 @@ final class Store {
      * The file {@code path} below {@link #root}, made by {@code producer} when it is not there yet.
      */
     static Path once(String path, Producer producer) {
-        Path target = root().resolve(path);
+        return once(root().resolve(path), producer);
+    }
+
+    /**
+     * The file {@code path} below {@link #work}, made by {@code producer} when it is not there yet.
+     */
+    static Path step(String path, Producer producer) {
+        return once(work().resolve(path), producer);
+    }
+
+    private static Path once(Path target, Producer producer) {
         if (Files.exists(target)) return target;
         synchronized (LOCKS.computeIfAbsent(target, p -> new Object())) {
             try {

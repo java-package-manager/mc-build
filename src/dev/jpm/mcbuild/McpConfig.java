@@ -63,7 +63,7 @@ final class McpConfig {
 
     private Path jar(String suffix, Set<String> until) {
         String key = Store.key(coordinates);
-        return Store.once("mcp/" + minecraft.version + "-" + key + suffix + ".jar", target -> {
+        return Store.step("mcp/" + minecraft.version + "-" + key + suffix + ".jar", target -> {
             Path dir = Files.createDirectories(target.resolveSibling("steps"));
             Files.copy(run(dir, until), target);
         });
@@ -75,7 +75,7 @@ final class McpConfig {
     Path mappings() {
         String path = Json.string(Json.object(config, "data"), "mappings");
         if (path == null) return null;
-        return Store.once(
+        return Store.step(
                 "mcp/" + minecraft.version + "-" + Store.key(coordinates) + ".tsrg",
                 target -> Files.write(target, Jars.read(zip, path))
         );

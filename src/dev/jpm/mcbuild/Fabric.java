@@ -162,7 +162,7 @@ final class Fabric {
      * with Fabric's {@code @Environment}.
      */
     private Path merged() {
-        return Store.once("minecraft/" + minecraft.version + "/merged-" + Store.key() + ".jar", target -> {
+        return Store.step("minecraft/" + minecraft.version + "/merged-" + Store.key() + ".jar", target -> {
             try (JarMerger merger = new JarMerger(
                     minecraft.file("client").toFile(),
                     minecraft.server().toFile(),
@@ -214,7 +214,7 @@ final class Fabric {
      * Minecraft in intermediary names, which mods are remapped against.
      */
     private Path intermediary(List<Path> libraries) {
-        return Store.once("minecraft/" + minecraft.version + "/intermediary-" + Store.key() + ".jar", target -> {
+        return Store.step("minecraft/" + minecraft.version + "/intermediary-" + Store.key() + ".jar", target -> {
             SortedMap<String, byte[]> files = Jars.read(merged(), Jars::isClass);
             files.keySet().removeAll(Jars.classes(libraries));
             Jars.write(target, remap(merged(), files.keySet(), libraries, Mappings.INTERMEDIARY));

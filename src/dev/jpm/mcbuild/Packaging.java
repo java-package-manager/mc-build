@@ -58,7 +58,7 @@ final class Packaging {
                 Request request = Request.parse(name, d.resolved());
                 if (Files.isRegularFile(bundle)) {
                     if (finish(request, bundle)) Log.step("Finished", project.relativize(bundle) + " for " + name);
-                } else if (Files.isRegularFile(m.jar()) && isMod(m.jar()) && production(request).names() != null) {
+                } else if (Files.isRegularFile(m.jar()) && isMod(m.jar()) && Production.of(request).names() != null) {
                     Log.warn(m.name() + " is a mod or plugin for " + name
                             + ", which runs with other names than it is compiled"
                             + " with: set \"package\": \"bundle\" for a jar that works there");
@@ -72,19 +72,11 @@ final class Packaging {
         return false;
     }
 
-    private static Production production(Request request) throws IOException {
-        return switch (request.platform()) {
-            case "fabric" -> Fabric.production(request);
-            case "forge", "neoforge" -> Forge.of(request).production();
-            default -> Paper.provides(request.platform()) ? Paper.production(request) : Production.SAME;
-        };
-    }
-
     /**
      * Finishes one bundle, in place. Returns whether there was something to do.
      */
     static boolean finish(Request request, Path bundle) throws IOException {
-        Production production = production(request);
+        Production production = Production.of(request);
         byte[] before = Jars.read(bundle, "META-INF/MANIFEST.MF");
         Manifest manifest = before == null ? new Manifest() : new Manifest(new ByteArrayInputStream(before));
         Attributes main = manifest.getMainAttributes();

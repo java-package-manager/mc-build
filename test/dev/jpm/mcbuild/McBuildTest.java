@@ -2,6 +2,7 @@ package dev.jpm.mcbuild;
 
 import dev.jpm.api.json.Jsonc;
 import net.fabricmc.mappingio.tree.MemoryMappingTree;
+import net.fabricmc.tinyremapper.IMappingProvider;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +22,7 @@ import java.util.TreeMap;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -242,6 +244,34 @@ class McBuildTest {
         assertEquals(
                 List.of("META-INF/services/a.Service", "a/Processor.class"),
                 List.copyOf(Jars.read(out, n -> true).keySet())
+        );
+    }
+
+    @Test
+    void whatAPlatformExpectsIsTheSameAfterItWasWritten(@TempDir Path dir) throws IOException {
+        IMappingProvider names = out -> {
+            out.acceptClass("a/Named", "a/class_1");
+            out.acceptField(new IMappingProvider.Member("a/Named", "field", "I"), "field_1");
+            out.acceptMethod(new IMappingProvider.Member("a/Named", "method", null), "method_1");
+        };
+        Path file = dir.resolve("names.gz");
+        new Production(names, Map.of("Mapping-Namespace", "srg"), true).write(file);
+        Production read = Production.read(file);
+        assertEquals(Map.of("Mapping-Namespace", "srg"), read.manifest());
+        assertTrue(read.mixins());
+        Path again = dir.resolve("again.gz");
+        read.write(again);
+        assertArrayEquals(Files.readAllBytes(file), Files.readAllBytes(again));
+        Production.SAME.write(file);
+        assertNull(Production.read(file).names());
+    }
+
+    @Test
+    void resultsHoldWhereTheFolderIsSomewhereElse() {
+        Result made = new Result("1", List.of(Path.of("/a/mc-build/x/y.jar")));
+        assertEquals(
+                List.of(Path.of("/b/mc-build/x/y.jar")),
+                made.relativeTo(Path.of("/a/mc-build")).in(Path.of("/b/mc-build")).jars()
         );
     }
 }

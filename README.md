@@ -24,7 +24,7 @@ jpm add -g github:java-package-manager/mc-build     # once per machine, and in C
 ```
 
 `jpm build` downloads Minecraft from Mojang and the loader from its own repository, patches and maps it on your machine
-(half a minute to a minute and a half the first time, kept in `~/.jpm/mc-build`), compiles against it, and writes a jar
+(half a minute to a minute and a half the first time, kept in `~/.jpm`), compiles against it, and writes a jar
 for the server or the launcher to `dist/my-mod-1.0.0-bundle.jar`.
 
 It is needed twice: jpm asks only extensions that are installed with `-g` for `ext:` dependencies, and runs the step
@@ -93,6 +93,26 @@ dependencies. The plain jar next to it keeps Mojang's names, for modules that co
 `MC_BUILD_SOURCES=1 jpm build` also decompiles the game with Vineflower, which takes minutes, so that IDEs show it. It
 stays with the version from then on.
 
+## Caching
+
+Every Minecraft is made once per machine, for all projects.
+
+| Folder                 | Holds                                                                                           | Size                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `~/.jpm/mc-build`      | what builds use: the patched and mapped jars, their libraries and the names to finish mods with | about 35 MB for each version                   |
+| `~/.jpm/mc-build-work` | downloads and steps in between                                                                  | several times that; can be deleted at any time |
+
+In CI, cache the first one. With it and a `project.lock`, a build neither downloads nor patches Minecraft:
+
+```yaml
+- uses: java-package-manager/setup-jpm@v1
+- uses: actions/cache@v6
+  with:
+    path: ~/.jpm/mc-build
+    key: mc-build-${{ runner.os }}-${{ hashFiles('**/project.lock') }}
+    restore-keys: mc-build-${{ runner.os }}-
+```
+
 ## Limits
 
 - A project's own access transformers and access wideners are not applied to the classes it compiles against: jpm does
@@ -107,4 +127,4 @@ stays with the version from then on.
 - Natives are left out, and libraries are those for Linux on every machine, so that `project.lock` is the same on all.
 
 By building against Minecraft you accept [Mojang's EULA](https://aka.ms/MinecraftEULA). mc-build never uploads or bundles
-Minecraft's classes; do not publish what it puts into `~/.jpm/mc-build`.
+Minecraft's classes; do not publish what it puts into `~/.jpm/mc-build` and `~/.jpm/mc-build-work`.

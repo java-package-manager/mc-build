@@ -94,6 +94,7 @@ final class Paper {
             for (Path library : libraries) merge(files, library);
             byte[] manifest = Jars.read(patched, "META-INF/MANIFEST.MF");
             if (manifest != null) files.put("META-INF/MANIFEST.MF", manifest);
+            files.remove(Jars.PROCESSORS);
             Jars.write(target, files);
         });
         List<Path> jars = new ArrayList<>(List.of(game));

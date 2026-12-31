@@ -30,7 +30,7 @@ final class Mojang {
      * The files of a Minecraft version, by its name in the launcher.
      */
     static Mojang version(String version) {
-        Path json = Store.once("minecraft/" + version + "/version.json", target -> {
+        Path json = Store.step("minecraft/" + version + "/version.json", target -> {
             for (Object v : Json.list(Json.parse(Net.text(MANIFEST)), "versions")) {
                 if (!version.equals(Json.string(v, "id"))) continue;
                 Net.download(Json.string(v, "url"), Json.string(v, "sha1"), target);
@@ -67,7 +67,7 @@ final class Mojang {
         Map<String, Object> d = Json.object(Json.object(meta, "downloads"), download);
         if (d.isEmpty()) throw new McBuildException("Mojang publishes no " + download + " for " + version);
         String extension = download.endsWith("_mappings") ? ".txt" : ".jar";
-        return Store.once(
+        return Store.step(
                 "minecraft/" + version + "/" + download + extension,
                 target -> Net.download(Json.string(d, "url"), Json.string(d, "sha1"), target)
         );
@@ -78,7 +78,7 @@ final class Mojang {
      */
     Path server() {
         Path bundle = file("server");
-        return Store.once("minecraft/" + version + "/server-unpacked.jar", target -> {
+        return Store.step("minecraft/" + version + "/server-unpacked.jar", target -> {
             byte[] versions = Jars.read(bundle, "META-INF/versions.list");
             if (versions == null) {
                 Files.copy(bundle, target);
@@ -125,7 +125,7 @@ final class Mojang {
      * A jar with the game's data and assets, for tests that start parts of the game.
      */
     Path resources() {
-        return Store.once("minecraft/" + version + "/minecraft-" + version + "-resources.jar", target -> {
+        return Store.once("resources/minecraft-" + version + "-resources.jar", target -> {
             SortedMap<String, byte[]> files = new TreeMap<>(resources(server()));
             files.putAll(resources(file("client")));
             Jars.write(target, files);

@@ -78,31 +78,36 @@ public final class Main {
         Request request = Request.parse(name, spec);
         Path known = Store.root().resolve("results").resolve(name + "-" + Store.key(name, request.spec()) + ".json");
         if (request.exact() && Files.isRegularFile(known)) {
-            Result r = Result.parse(Files.readString(known));
+            Result r = Result.parse(Files.readString(known)).in(Store.root());
             if (r.exists()) return r;
             Files.delete(known);
         }
         Log.step("Preparing", name + " " + request.spec());
-        Result made = withoutProcessors(make(request));
+        Result made = kept(make(request));
+        Production.of(Request.parse(name, made.version()));
         Path answer = Store.root().resolve("results").resolve(name + "-" + Store.key(name, made.version()) + ".json");
         Files.createDirectories(answer.getParent());
-        Files.writeString(answer, made.json(null));
+        Files.writeString(answer, made.relativeTo(Store.root()).json(null));
         return made;
     }
 
     /**
-     * The same without the annotation processors that some libraries bring, such as Mixin's, which jpm would run on
-     * every project: it needs names that a project here does not have, and fails without them.
+     * The same with all jars in {@link Store#root}, and without the annotation processors that some libraries bring,
+     * such as Mixin's, which jpm would run on every project: it needs names that a project here does not have, and
+     * fails without them.
      */
-    private static Result withoutProcessors(Result made) throws IOException {
+    private static Result kept(Result made) throws IOException {
         List<Path> jars = new ArrayList<>();
         for (Path jar : made.jars()) {
-            if (!Jars.has(jar, Jars.PROCESSORS)) {
+            if (jar.startsWith(Store.root())) {
                 jars.add(jar);
                 continue;
             }
             String path = "libraries/" + Store.key(Store.hash(jar, "SHA-256")) + "/" + jar.getFileName();
-            jars.add(Store.once(path, out -> Jars.copyWithoutProcessors(jar, out)));
+            jars.add(Store.once(path, out -> {
+                if (Jars.has(jar, Jars.PROCESSORS)) Jars.copyWithoutProcessors(jar, out);
+                else Files.copy(jar, out);
+            }));
         }
         return new Result(made.version(), jars);
     }

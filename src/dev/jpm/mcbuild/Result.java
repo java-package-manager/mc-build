@@ -31,6 +31,20 @@ record Result(String version, List<Path> jars) {
         return new Result(Json.string(m, "version"), Json.strings(m, "jars").stream().map(Path::of).toList());
     }
 
+    /**
+     * The same with paths that also hold where the folder is somewhere else, as it can be in CI.
+     */
+    Result relativeTo(Path folder) {
+        return new Result(version, jars.stream().map(folder::relativize).toList());
+    }
+
+    /**
+     * Undoes {@link #relativeTo}.
+     */
+    Result in(Path folder) {
+        return new Result(version, jars.stream().map(folder::resolve).toList());
+    }
+
     boolean exists() {
         return jars.stream().allMatch(Files::isRegularFile);
     }

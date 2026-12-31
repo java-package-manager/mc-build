@@ -199,7 +199,7 @@ final class Maven {
 
     private RepositorySystemSession.CloseableSession session() {
         return new SessionBuilderSupplier(SYSTEM).get()
-                .withLocalRepositoryBaseDirectories(Store.root().resolve("maven"))
+                .withLocalRepositoryBaseDirectories(Store.work().resolve("maven"))
                 .setOffline(Store.offline())
                 .setSystemProperties(System.getProperties())
                 .setArtifactDescriptorPolicy(new SimpleArtifactDescriptorPolicy(true, false))

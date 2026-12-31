@@ -9,3 +9,4 @@ Why mc-build's code is the way it is, where that is not obvious from the code. T
 | [0002](0002-one-dependency-per-minecraft-version.md)   | One dependency per Minecraft version, with exact libraries |
 | [0003](0003-binary-patches.md)                         | Binary patches instead of decompiling                      |
 | [0004](0004-the-bundle-is-finished-after-the-build.md) | The bundle is finished after the build                     |
+| [0005](0005-what-builds-use-is-kept-apart.md)          | What builds use is kept apart from what it is made from    |
