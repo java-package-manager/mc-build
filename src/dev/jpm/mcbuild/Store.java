@@ -41,10 +41,7 @@ final class Store {
      * The folder of what builds use: the one jpm gives the extension to cache in, which CI keeps.
      */
     static Path root() {
-        String cache = System.getenv("JPM_EXTENSION_CACHE");
-        if (cache == null || cache.isBlank())
-            throw new McBuildException("JPM_EXTENSION_CACHE is not set: mc-build needs a newer jpm (`jpm upgrade`)");
-        return Path.of(cache).toAbsolutePath();
+        return Path.of(System.getenv("JPM_EXTENSION_CACHE"));
     }
 
     /**
