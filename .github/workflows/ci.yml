@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: java-package-manager/setup-jpm@v1
+      - name: Check
+        run: jpm check --frozen
+      - name: Build
+        run: jpm build
+      - name: Make a Minecraft for each platform
+        run: |
+          for name in paper-1.21.4 fabric-1.20.1 neoforge-1.21.1 forge-1.20.1; do
+            jpm start -- resolve "$name" latest
+          done
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: java-package-manager/setup-jpm@v1
+      - id: changeset
+        uses: java-package-manager/changeset-action@v1
+        with:
+          app-client-id: ${{ vars.CHANGESET_APP_CLIENT_ID }}
+          app-private-key: ${{ secrets.CHANGESET_APP_PRIVATE_KEY }}
