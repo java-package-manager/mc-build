@@ -21,6 +21,11 @@ import java.util.zip.ZipFile;
  * relies on.
  */
 final class Jars {
+    /**
+     * Where a jar names its annotation processors.
+     */
+    static final String PROCESSORS = "META-INF/services/javax.annotation.processing.Processor";
+
     private Jars() {
     }
 
@@ -73,6 +78,13 @@ final class Jars {
             for (Map.Entry<String, byte[]> e : files.entrySet())
                 if (!e.getKey().equals("META-INF/MANIFEST.MF")) out.file(e.getKey(), e.getValue());
         }
+    }
+
+    /**
+     * Copies a jar, but not where it names its annotation processors.
+     */
+    static void copyWithoutProcessors(Path jar, Path target) throws IOException {
+        write(target, read(jar, n -> !n.equals(PROCESSORS)));
     }
 
     /**

@@ -83,11 +83,28 @@ public final class Main {
             Files.delete(known);
         }
         Log.step("Preparing", name + " " + request.spec());
-        Result made = make(request);
+        Result made = withoutProcessors(make(request));
         Path answer = Store.root().resolve("results").resolve(name + "-" + Store.key(name, made.version()) + ".json");
         Files.createDirectories(answer.getParent());
         Files.writeString(answer, made.json(null));
         return made;
+    }
+
+    /**
+     * The same without the annotation processors that some libraries bring, such as Mixin's, which jpm would run on
+     * every project: it needs names that a project here does not have, and fails without them.
+     */
+    private static Result withoutProcessors(Result made) throws IOException {
+        List<Path> jars = new ArrayList<>();
+        for (Path jar : made.jars()) {
+            if (!Jars.has(jar, Jars.PROCESSORS)) {
+                jars.add(jar);
+                continue;
+            }
+            String path = "libraries/" + Store.key(Store.hash(jar, "SHA-256")) + "/" + jar.getFileName();
+            jars.add(Store.once(path, out -> Jars.copyWithoutProcessors(jar, out)));
+        }
+        return new Result(made.version(), jars);
     }
 
     private static Result make(Request request) throws IOException {

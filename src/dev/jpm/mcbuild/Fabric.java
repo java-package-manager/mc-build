@@ -110,6 +110,7 @@ final class Fabric {
     private Result make(String loader) throws IOException {
         List<Maven.Dep> deps = new ArrayList<>();
         for (String l : minecraft.libraries()) deps.add(new Maven.Dep(l, false));
+        deps.add(new Maven.Dep(Maven.JSR305, false));
         if (loader != null) {
             deps.add(new Maven.Dep(LOADER + ":" + loader, true));
             for (String l : loaderLibraries(loader)) deps.add(new Maven.Dep(l, false));

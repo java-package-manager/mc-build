@@ -68,6 +68,7 @@ final class Paper {
         List<Maven.Dep> deps = new ArrayList<>();
         for (String api : List.of("apiCoordinates", "mojangApiCoordinates"))
             if (Json.string(config, api) != null) deps.add(new Maven.Dep(Json.string(config, api), true));
+        deps.add(new Maven.Dep(Maven.JSR305, false));
         for (String list : List.of("libraryDependencies", "compileDependencies"))
             for (String l : Json.strings(build, list)) deps.add(new Maven.Dep(l, true));
         for (String mache : Json.strings(Json.object(config, "mache"), "coordinates")) {

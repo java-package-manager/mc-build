@@ -228,4 +228,20 @@ class McBuildTest {
             assertEquals("/x/s.jar", ((Map<?, ?>) Jsonc.parse(r.json(Path.of("/x/s.jar")))).get("sources"));
         }
     }
+
+    @Test
+    void librariesLoseTheirAnnotationProcessorsAndNothingElse(@TempDir Path dir) throws IOException {
+        var files = new TreeMap<String, byte[]>();
+        files.put(Jars.PROCESSORS, "a.Processor".getBytes(StandardCharsets.UTF_8));
+        files.put("META-INF/services/a.Service", "a.Impl".getBytes(StandardCharsets.UTF_8));
+        files.put("a/Processor.class", new byte[]{1});
+        Path jar = dir.resolve("in.jar");
+        Jars.write(jar, files);
+        Path out = dir.resolve("out.jar");
+        Jars.copyWithoutProcessors(jar, out);
+        assertEquals(
+                List.of("META-INF/services/a.Service", "a/Processor.class"),
+                List.copyOf(Jars.read(out, n -> true).keySet())
+        );
+    }
 }

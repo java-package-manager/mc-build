@@ -59,6 +59,10 @@ final class Maven {
 
     private static final Pattern NO_JAR = Pattern.compile("<packaging>\\s*(?:pom|zip)\\s*</packaging>");
     private static final int MESSAGE = 700;
+    /**
+     * The annotations on many of the game's classes, which few versions come with. javac can crash without them.
+     */
+    static final String JSR305 = "com.google.code.findbugs:jsr305:3.0.2";
     private static final Pattern VERSION = Pattern.compile("<version>([^<]+)</version>");
 
     /**
