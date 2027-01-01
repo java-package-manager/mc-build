@@ -2,7 +2,7 @@
   "$schema": "https://github.com/java-package-manager/jpm/releases/latest/download/project.schema.json",
   "name": "mc-build",
   "group": "dev.jpm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "description": "Minecraft on the classpath of jpm projects, patched and mapped, for Paper, Fabric, NeoForge and Forge",
   "url": "https://github.com/java-package-manager/mc-build",
