@@ -54,6 +54,13 @@ final class Fabric {
     }
 
     /**
+     * The Minecraft of a request with exact versions.
+     */
+    static Fabric of(Request request) throws IOException {
+        return new Fabric(request);
+    }
+
+    /**
      * Fabric's loader and Minecraft: {@code <loader> [fabric-api@<version>] [yarn@<version>] [group:artifact@<version>]}.
      */
     static Result fabric(Request r) throws IOException {
@@ -108,6 +115,35 @@ final class Fabric {
     }
 
     private Result make(String loader) throws IOException {
+        String name = request.platform() + "-" + request.minecraft();
+        String folder = name + "/" + Store.key(minecraft.version, loader != null, request.extras());
+        String file = "/minecraft-" + minecraft.version + (loader == null ? "" : "-fabric") + ".jar";
+        try (Parallel parallel = new Parallel()) {
+            var resources = parallel.start(minecraft::resources);
+            var libraries = parallel.start(() -> libraries(loader));
+            var resolved = parallel.start(this::resolveMods);
+            var mods = parallel.start(() -> mods(resolved.get(), libraries.get()));
+            var game = parallel.start(() -> Store.once(folder + file, target -> {
+                parallel.start(this::merged);
+                if (obfuscated) parallel.start(this::tree);
+                List<Path> classpath = libraries.get(), changing = mods.get();
+                merged();
+                if (obfuscated) tree();
+                Parallel.inMemory(() -> Jars.write(target, game(classpath, changing, loader != null)));
+            }));
+            var remapped = parallel.start(
+                    () -> obfuscated ? remapMods(mods.get(), libraries.get(), folder) : mods.get()
+            );
+            if (loader != null) parallel.start(() -> Production.of(request, this::production));
+            List<Path> jars = new ArrayList<>(List.of(game.get()));
+            jars.addAll(remapped.get());
+            jars.addAll(libraries.get());
+            jars.add(resources.get());
+            return new Result(request.spec(), jars);
+        }
+    }
+
+    private List<Path> libraries(String loader) throws IOException {
         List<Maven.Dep> deps = new ArrayList<>();
         for (String l : minecraft.libraries()) deps.add(new Maven.Dep(l, false));
         deps.add(new Maven.Dep(Maven.JSR305, false));
@@ -115,19 +151,7 @@ final class Fabric {
             deps.add(new Maven.Dep(LOADER + ":" + loader, true));
             for (String l : loaderLibraries(loader)) deps.add(new Maven.Dep(l, false));
         }
-        List<Path> libraries = maven.resolve(deps, Map.of()).stream().map(Maven.Resolved::file).toList();
-        List<Path> mods = resolveMods(libraries);
-        String name = request.platform() + "-" + request.minecraft();
-        String key = Store.key(minecraft.version, loader != null, request.extras());
-        Path game = Store.once(
-                name + "/" + key + "/minecraft-" + minecraft.version + (loader == null ? "" : "-fabric") + ".jar",
-                target -> Jars.write(target, game(libraries, mods, loader != null))
-        );
-        List<Path> jars = new ArrayList<>(List.of(game));
-        jars.addAll(obfuscated ? remapMods(mods, libraries, name + "/" + key) : mods);
-        jars.addAll(libraries);
-        jars.add(minecraft.resources());
-        return new Result(request.spec(), jars);
+        return maven.resolve(deps, Map.of()).stream().map(Maven.Resolved::file).toList();
     }
 
     private List<String> loaderLibraries(String loader) throws IOException {
@@ -141,16 +165,22 @@ final class Fabric {
     }
 
     /**
-     * The mods named in the version and the mods they depend on, but none of {@code libraries}.
+     * The mods named in the version, with everything they depend on.
      */
-    private List<Path> resolveMods(List<Path> libraries) throws IOException {
+    private List<Maven.Resolved> resolveMods() {
         List<Maven.Dep> deps = new ArrayList<>();
         String api = request.extras().get(API);
         if (api != null) deps.add(new Maven.Dep("net.fabricmc.fabric-api:fabric-api:" + api, true));
         request.packages().forEach((k, v) -> deps.add(new Maven.Dep(k + ":" + v, true)));
+        return deps.isEmpty() ? List.of() : maven.resolve(deps, Map.of());
+    }
+
+    /**
+     * Those of {@code resolved} that are mods, but none of {@code libraries}.
+     */
+    private static List<Path> mods(List<Maven.Resolved> resolved, List<Path> libraries) throws IOException {
         List<Path> out = new ArrayList<>();
-        if (deps.isEmpty()) return out;
-        for (Maven.Resolved mod : maven.resolve(deps, Map.of())) {
+        for (Maven.Resolved mod : resolved) {
             if (mod.id().equals(LOADER) || libraries.contains(mod.file())) continue;
             if (Jars.has(mod.file(), "fabric.mod.json")) out.add(mod.file());
         }
@@ -174,7 +204,7 @@ final class Fabric {
         });
     }
 
-    private MemoryMappingTree tree() throws IOException {
+    private synchronized MemoryMappingTree tree() throws IOException {
         if (tree != null) return tree;
         MemoryMappingTree t = new MemoryMappingTree();
         String yarn = request.extras().get(YARN);
@@ -215,9 +245,13 @@ final class Fabric {
      */
     private Path intermediary(List<Path> libraries) {
         return Store.step("minecraft/" + minecraft.version + "/intermediary-" + Store.key() + ".jar", target -> {
-            SortedMap<String, byte[]> files = Jars.read(merged(), Jars::isClass);
-            files.keySet().removeAll(Jars.classes(libraries));
-            Jars.write(target, remap(merged(), files.keySet(), libraries, Mappings.INTERMEDIARY));
+            Path merged = merged();
+            tree();
+            Parallel.inMemory(() -> {
+                Set<String> wanted = Jars.classes(List.of(merged));
+                wanted.removeAll(Jars.classes(libraries));
+                Jars.write(target, remap(merged, wanted, libraries, Mappings.INTERMEDIARY));
+            });
         });
     }
 
@@ -229,6 +263,12 @@ final class Fabric {
         if (targets.stream().allMatch(Files::isRegularFile)) return targets;
         List<Path> classpath = new ArrayList<>(libraries);
         classpath.add(intermediary(libraries));
+        tree();
+        Parallel.inMemory(() -> writeRemapped(mods, classpath, folder));
+        return targets;
+    }
+
+    private void writeRemapped(List<Path> mods, List<Path> classpath, String folder) throws IOException {
         TinyRemapper remapper =
                 Mappings.remapper(Mappings.provider(tree(), Mappings.INTERMEDIARY, Mappings.NAMED)).build();
         try {
@@ -253,7 +293,6 @@ final class Fabric {
         } finally {
             remapper.finish();
         }
-        return targets;
     }
 
     /**
@@ -280,11 +319,10 @@ final class Fabric {
     /**
      * Fabric runs an obfuscated Minecraft with intermediary names.
      */
-    static Production production(Request request) throws IOException {
-        Fabric fabric = new Fabric(request);
-        if (!fabric.obfuscated) return Production.SAME;
+    Production production() throws IOException {
+        if (!obfuscated) return Production.SAME;
         return new Production(
-                Mappings.provider(fabric.tree(), Mappings.NAMED, Mappings.INTERMEDIARY),
+                Mappings.provider(tree(), Mappings.NAMED, Mappings.INTERMEDIARY),
                 Map.of("Fabric-Mapping-Namespace", Mappings.INTERMEDIARY),
                 false
         );

@@ -64,44 +64,59 @@ final class Paper {
 
         List<String> more = new ArrayList<>(Json.strings(config, "libraryRepositories"));
         more.addAll(Json.strings(build, "libraryRepositories"));
-        maven = maven.with(more.stream().map(u -> u.endsWith("/") ? u : u + "/").toList());
+        Maven all = maven.with(more.stream().map(u -> u.endsWith("/") ? u : u + "/").toList());
+        Map<String, String> pins = new LinkedHashMap<>(r.extras());
+        String name = r.platform() + "-" + minecraft;
+        String clip = Json.string(config, "mojangMappedPaperclipFile");
+        String paperclip = clip != null ? clip : Json.string(build, "mojangMappedPaperclipFile");
+        try (Parallel parallel = new Parallel()) {
+            var resolved = parallel.start(() -> all.resolve(dependencies(all, coordinates, config, parallel), pins));
+            var game = parallel.start(() -> Store.once(name + "/" + Store.key(coordinates) + "/" + name + ".jar",
+                    target -> {
+                        Path patched = patch(coordinates, Jars.read(bundle, paperclip), minecraft, target.getParent());
+                        Jars.write(target, game(patched, resolved.get()));
+                    }));
+            List<Path> jars = new ArrayList<>(List.of(game.get()));
+            Set<String> own = Jars.classes(List.of(game.get()));
+            Map<String, String> exact = new LinkedHashMap<>(pins);
+            for (Maven.Resolved l : resolved.get()) {
+                if (Collections.disjoint(own, Jars.classes(List.of(l.file())))) jars.add(l.file());
+                if (l.snapshot() == null) continue;
+                int at = l.snapshot().indexOf('@');
+                exact.putIfAbsent(l.snapshot().substring(0, at), l.snapshot().substring(at + 1));
+            }
+            return new Result(r.with(version, exact).spec(), jars);
+        }
+    }
+
+    private static SortedMap<String, byte[]> game(Path patched, List<Maven.Resolved> libraries) throws IOException {
+        SortedMap<String, byte[]> files = Jars.read(patched, n -> !Jars.isJarMetadata(n));
+        for (Maven.Resolved library : libraries) merge(files, library.file());
+        byte[] manifest = Jars.read(patched, "META-INF/MANIFEST.MF");
+        if (manifest != null) files.put("META-INF/MANIFEST.MF", manifest);
+        files.remove(Jars.PROCESSORS);
+        return files;
+    }
+
+    private static List<Maven.Dep> dependencies(
+            Maven maven,
+            String coordinates,
+            Map<String, Object> config,
+            Parallel parallel
+    ) throws IOException {
+        Map<String, Object> build = Json.object(config, "buildData");
         List<Maven.Dep> deps = new ArrayList<>();
         for (String api : List.of("apiCoordinates", "mojangApiCoordinates"))
             if (Json.string(config, api) != null) deps.add(new Maven.Dep(Json.string(config, api), true));
         deps.add(new Maven.Dep(Maven.JSR305, false));
         for (String list : List.of("libraryDependencies", "compileDependencies"))
             for (String l : Json.strings(build, list)) deps.add(new Maven.Dep(l, true));
-        for (String mache : Json.strings(Json.object(config, "mache"), "coordinates")) {
-            deps.addAll(serverDependencies(maven, coordinates));
-            deps.addAll(serverDependencies(maven, mache));
-        }
-
-        Map<String, String> pins = new LinkedHashMap<>(r.extras());
-        List<Path> libraries = new ArrayList<>();
-        for (Maven.Resolved l : maven.resolve(deps, pins)) {
-            libraries.add(l.file());
-            if (l.snapshot() == null) continue;
-            int at = l.snapshot().indexOf('@');
-            pins.putIfAbsent(l.snapshot().substring(0, at), l.snapshot().substring(at + 1));
-        }
-
-        String name = r.platform() + "-" + minecraft;
-        String clip = Json.string(config, "mojangMappedPaperclipFile");
-        String paperclip = clip != null ? clip : Json.string(build, "mojangMappedPaperclipFile");
-        Path game = Store.once(name + "/" + Store.key(coordinates) + "/" + name + ".jar", target -> {
-            Path patched = patch(coordinates, Jars.read(bundle, paperclip), minecraft, target.getParent());
-            SortedMap<String, byte[]> files = Jars.read(patched, n -> !Jars.isJarMetadata(n));
-            for (Path library : libraries) merge(files, library);
-            byte[] manifest = Jars.read(patched, "META-INF/MANIFEST.MF");
-            if (manifest != null) files.put("META-INF/MANIFEST.MF", manifest);
-            files.remove(Jars.PROCESSORS);
-            Jars.write(target, files);
-        });
-        List<Path> jars = new ArrayList<>(List.of(game));
-        Set<String> own = Jars.classes(List.of(game));
-        for (Path library : libraries)
-            if (Collections.disjoint(own, Jars.classes(List.of(library)))) jars.add(library);
-        return new Result(r.with(version, pins).spec(), jars);
+        List<Parallel.Task<List<Maven.Dep>>> servers = new ArrayList<>();
+        for (String mache : Json.strings(Json.object(config, "mache"), "coordinates"))
+            for (String server : List.of(coordinates, mache))
+                servers.add(parallel.start(() -> serverDependencies(maven, server)));
+        for (Parallel.Task<List<Maven.Dep>> server : servers) deps.addAll(server.get());
+        return deps;
     }
 
     /**

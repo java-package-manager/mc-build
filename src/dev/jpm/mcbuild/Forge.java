@@ -135,18 +135,37 @@ final class Forge {
     }
 
     Result make() throws IOException {
-        Names names = names();
         String name = request.platform() + "-" + request.minecraft();
         String key = Store.key(coordinates(), request.extras());
-        Path game = Store.once(
-                name + "/" + key + "/" + name + "-" + version.replace(request.minecraft() + "-", "") + ".jar",
-                target -> Jars.write(target, game(names, target.getParent()))
-        );
-        List<Path> jars = new ArrayList<>(List.of(game));
-        jars.addAll(mods(names, key, name));
-        for (Maven.Resolved r : maven.resolve(libraries(), Map.of())) jars.add(r.file());
-        jars.add(mcp.minecraft.resources());
-        return new Result(request.spec(), jars);
+        String file = name + "-" + version.replace(request.minecraft() + "-", "") + ".jar";
+        requireNames();
+        try (Parallel parallel = new Parallel()) {
+            var resources = parallel.start(mcp.minecraft::resources);
+            var libraries = parallel.start(
+                    () -> maven.resolve(libraries(), Map.of()).stream().map(Maven.Resolved::file).toList()
+            );
+            var names = parallel.start(this::names);
+            var game = parallel.start(() -> Store.once(name + "/" + key + "/" + file, target -> {
+                parallel.start(() -> maven.file(universal()));
+                parallel.start(() -> maven.file(patcher()));
+                write(target, names, libraries);
+            }));
+            var mods = parallel.start(() -> mods(names.get(), key, name));
+            parallel.start(() -> Production.of(request, this::production));
+            List<Path> jars = new ArrayList<>(List.of(game.get()));
+            jars.addAll(mods.get());
+            jars.addAll(libraries.get());
+            jars.add(resources.get());
+            return new Result(request.spec(), jars);
+        }
+    }
+
+    private String universal() {
+        return Json.string(config, "universal");
+    }
+
+    private String patcher() {
+        return Json.string(Json.object(config, "binpatcher"), "version");
     }
 
     private List<Maven.Dep> libraries() {
@@ -161,23 +180,34 @@ final class Forge {
         return deps;
     }
 
-    private SortedMap<String, byte[]> game(Names names, Path dir) throws IOException {
+    private void write(Path target, Parallel.Task<Names> names, Parallel.Task<List<Path>> libraries)
+            throws IOException {
         boolean obfuscated = Boolean.TRUE.equals(config.get("notchObf"));
         Path clean = obfuscated ? mcp.obfuscated() : mcp.jar();
+        Path dir = target.getParent(), patched = patched(clean, dir), universal = maven.file(universal());
+        List<Path> classpath = obfuscated ? libraries.get() : List.of();
+        Names known = names.get();
+        mcp.mappings();
+        Parallel.inMemory(() -> {
+            SortedMap<String, byte[]> files = files(clean, patched, universal);
+            if (obfuscated) files = deobfuscated(files, classpath, dir);
+            files = Classes.change(files, Classes.access(accessTransformers()));
+            Jars.write(target, known.isEmpty() ? files : Classes.change(files, Classes.rename(known)));
+        });
+    }
+
+    private SortedMap<String, byte[]> files(Path clean, Path patched, Path universal) throws IOException {
         SortedMap<String, byte[]> files = Jars.read(clean, Jars::isClass);
-        files.putAll(Jars.read(patched(clean, dir), Jars::isClass));
-        Path universal = maven.file(Json.string(config, "universal"));
+        files.putAll(Jars.read(patched, Jars::isClass));
         files.putAll(Jars.read(universal, n -> !Jars.isJarMetadata(n)));
         byte[] manifest = Jars.read(universal, "META-INF/MANIFEST.MF");
         if (manifest != null) files.put("META-INF/MANIFEST.MF", unsigned(manifest));
         files.putAll(inject());
-        if (obfuscated) files = deobfuscated(files, dir);
-        Access access = accessTransformers();
-        SortedMap<String, byte[]> out = Classes.change(files, Classes.access(access));
-        return names.isEmpty() ? out : Classes.change(out, Classes.rename(names));
+        return files;
     }
 
-    private SortedMap<String, byte[]> deobfuscated(SortedMap<String, byte[]> files, Path dir) throws IOException {
+    private SortedMap<String, byte[]> deobfuscated(SortedMap<String, byte[]> files, List<Path> classpath, Path dir)
+            throws IOException {
         MemoryMappingTree tree = new MemoryMappingTree();
         Mappings.srg(tree, mcp.mappings());
         Mappings.describeFields(tree, files);
@@ -185,7 +215,6 @@ final class Forge {
         Jars.write(jar, files);
         SortedMap<String, byte[]> out = new TreeMap<>(files);
         out.keySet().removeIf(Jars::isClass);
-        List<Path> classpath = maven.resolve(libraries(), Map.of()).stream().map(Maven.Resolved::file).toList();
         out.putAll(Mappings.remap(jar, classpath, tree, Mappings.OFFICIAL, Mappings.SRG));
         return out;
     }
@@ -208,15 +237,14 @@ final class Forge {
     }
 
     private Path patched(Path clean, Path dir) throws IOException {
-        Map<String, Object> patcher = Json.object(config, "binpatcher");
         Path patches = dir.resolve("patches.lzma"), output = dir.resolve("patched.jar");
         Files.write(patches, Jars.read(userdev, Json.string(config, "binpatches")));
-        List<String> args = Json.strings(patcher, "args").stream()
+        List<String> args = Json.strings(Json.object(config, "binpatcher"), "args").stream()
                 .map(a -> a.replace("{clean}", clean.toString())
                         .replace("{output}", output.toString())
                         .replace("{patch}", patches.toString()))
                 .toList();
-        Path tool = maven.file(Json.string(patcher, "version"));
+        Path tool = maven.file(patcher());
         Tool.run(coordinates() + ": patching", List.of(tool), null, List.of(), args, dir);
         return output;
     }
@@ -242,17 +270,25 @@ final class Forge {
                 names.csv(new String(Jars.read(zip, csv), StandardCharsets.UTF_8));
             return names;
         }
-        Path srg = mcp.mappings();
-        boolean named = srg == null || !mcp.minecraft.obfuscated();
-        if (named || ga.equals("net.neoforged:neoforge")) return new Names();
-        if (!mcp.minecraft.has("client_mappings")) {
-            throw new McBuildException("Mojang publishes no names for Minecraft " + mcp.minecraft.version
-                    + ": name MCP's, such as \"" + request.version() + " mcp_snapshot@20180921-1.13\"");
-        }
+        if (!hasIds()) return new Names();
         MemoryMappingTree tree = new MemoryMappingTree();
         Mappings.mojang(tree, mcp.minecraft);
-        Mappings.srg(tree, srg);
+        Mappings.srg(tree, mcp.mappings());
         return Names.of(tree, Mappings.SRG, Mappings.NAMED, false);
+    }
+
+    private boolean hasIds() throws IOException {
+        return !ga.equals("net.neoforged:neoforge") && mcp.mappings() != null && mcp.minecraft.obfuscated();
+    }
+
+    /**
+     * Fails when {@link #names} has to come from Mojang, which has none, before anything is made.
+     */
+    private void requireNames() throws IOException {
+        boolean named = request.extras().containsKey("mcp_snapshot") || request.extras().containsKey("mcp_stable");
+        if (named || mcp.minecraft.has("client_mappings") || !hasIds()) return;
+        throw new McBuildException("Mojang publishes no names for Minecraft " + mcp.minecraft.version
+                + ": name MCP's, such as \"" + request.version() + " mcp_snapshot@20180921-1.13\"");
     }
 
     /**

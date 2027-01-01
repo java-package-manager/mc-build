@@ -98,18 +98,20 @@ public final class Main {
      */
     private static Result kept(Result made) throws IOException {
         List<Path> jars = new ArrayList<>();
-        for (Path jar : made.jars()) {
-            if (jar.startsWith(Store.root())) {
-                jars.add(jar);
-                continue;
-            }
-            String path = "libraries/" + Store.key(Store.hash(jar, "SHA-256")) + "/" + jar.getFileName();
-            jars.add(Store.once(path, out -> {
-                if (Jars.has(jar, Jars.PROCESSORS)) Jars.copyWithoutProcessors(jar, out);
-                else Files.copy(jar, out);
-            }));
+        try (Parallel parallel = new Parallel()) {
+            List<Parallel.Task<Path>> copies = made.jars().stream().map(j -> parallel.start(() -> kept(j))).toList();
+            for (Parallel.Task<Path> copy : copies) jars.add(copy.get());
         }
         return new Result(made.version(), jars);
+    }
+
+    private static Path kept(Path jar) throws IOException {
+        if (jar.startsWith(Store.root())) return jar;
+        String path = "libraries/" + Store.key(Store.hash(jar, "SHA-256")) + "/" + jar.getFileName();
+        return Store.once(path, out -> {
+            if (Jars.has(jar, Jars.PROCESSORS)) Jars.copyWithoutProcessors(jar, out);
+            else Files.copy(jar, out);
+        });
     }
 
     private static Result make(Request request) throws IOException {

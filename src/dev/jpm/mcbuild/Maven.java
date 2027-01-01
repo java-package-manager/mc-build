@@ -59,6 +59,7 @@ final class Maven {
 
     private static final Pattern NO_JAR = Pattern.compile("<packaging>\\s*(?:pom|zip)\\s*</packaging>");
     private static final int MESSAGE = 700;
+    private static final int CONNECTIONS = 12;
     /**
      * The annotations on many of the game's classes, which few versions come with. javac can crash without them.
      */
@@ -213,6 +214,8 @@ final class Maven {
                 .setConfigProperty("aether.syncContext.named.nameMapper", "file-gav")
                 .setConfigProperty("aether.syncContext.named.time", 600L)
                 .setConfigProperty("aether.connector.userAgent", "jpm-mc-build")
+                .setConfigProperty("aether.connector.basic.threads", CONNECTIONS)
+                .setConfigProperty("aether.dependencyCollector.bf.threads", CONNECTIONS)
                 .build();
     }
 

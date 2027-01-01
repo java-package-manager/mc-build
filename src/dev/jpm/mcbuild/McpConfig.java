@@ -10,9 +10,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -23,6 +25,7 @@ import java.util.stream.Collectors;
 final class McpConfig {
     private static final String SIDE = "joined";
     private static final Set<String> SOURCE_STEPS = Set.of("mcinject", "decompile", "inject", "patch");
+    private static final Pattern OUTPUT = Pattern.compile("\\{(\\w+Output)}");
 
     private final String coordinates;
     private final Path zip;
@@ -82,28 +85,49 @@ final class McpConfig {
     }
 
     private Path run(Path dir, Set<String> until) throws IOException {
-        Map<String, String> outputs = new HashMap<>();
-        outputs.put("version", minecraft.version);
-        outputs.put("side", SIDE);
+        Map<String, String> values = new HashMap<>();
+        values.put("version", minecraft.version);
+        values.put("side", SIDE);
         for (Map.Entry<String, Object> data : Json.object(config, "data").entrySet()) {
             if (data.getValue() instanceof String path && !path.endsWith("/")) {
                 Path file = dir.resolve("data-" + data.getKey());
                 Files.write(file, Jars.read(zip, path));
-                outputs.put(data.getKey(), file.toString());
+                values.put(data.getKey(), file.toString());
             }
         }
-        Path last = null;
+        try (Parallel parallel = new Parallel()) {
+            return run(dir, until, values, parallel);
+        }
+    }
+
+    /**
+     * Runs each step as soon as the steps whose outputs it names are done.
+     */
+    private Path run(Path dir, Set<String> until, Map<String, String> values, Parallel parallel) throws IOException {
+        Map<String, Parallel.Task<Path>> outputs = new LinkedHashMap<>();
+        String last = null;
         for (Object step : Json.list(Json.object(config, "steps"), SIDE)) {
             String type = Json.string(step, "type");
             String name = Json.string(step, "name") == null ? type : Json.string(step, "name");
             if (until.contains(type)) break;
-            Path output = step(type, name, step, outputs, dir);
-            outputs.put(name + "Output", output.toString());
+            Map<String, Parallel.Task<Path>> needed = new HashMap<>(outputs);
+            needed.keySet().retainAll(outputsNamed(type, step));
+            outputs.put(name + "Output", parallel.start(() -> {
+                Map<String, String> filled = new HashMap<>(values);
+                for (var output : needed.entrySet()) filled.put(output.getKey(), output.getValue().get().toString());
+                return step(type, name, step, filled, dir);
+            }));
             boolean game = Json.string(step, "input") != null || type.equals("merge") || type.equals("preProcessJar");
-            if (game) last = output;
+            if (game) last = name + "Output";
         }
         if (last == null) throw new McBuildException(coordinates + " has no steps mc-build knows");
-        return last;
+        for (Parallel.Task<Path> output : outputs.values()) output.get();
+        return outputs.get(last).get();
+    }
+
+    private Set<String> outputsNamed(String type, Object step) {
+        String text = step + " " + Json.strings(Json.object(Json.object(config, "functions"), type), "args");
+        return OUTPUT.matcher(text).results().map(m -> m.group(1)).collect(Collectors.toSet());
     }
 
     private Path step(String type, String name, Object step, Map<String, String> outputs, Path dir) throws IOException {

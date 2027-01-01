@@ -33,14 +33,21 @@ record Production(IMappingProvider names, Map<String, String> manifest, boolean 
      * is large and not kept in CI.
      */
     static Production of(Request request) throws IOException {
+        return of(request, () -> make(request));
+    }
+
+    /**
+     * The same for a platform that is at hand, made by {@code maker} when it is not kept yet.
+     */
+    static Production of(Request request, Parallel.Task<Production> maker) throws IOException {
         String name = request.platform() + "-" + request.minecraft();
         String path = "production/" + name + "-" + Store.key(name, request.spec()) + ".gz";
-        return read(Store.once(path, target -> make(request).write(target)));
+        return read(Store.once(path, target -> maker.get().write(target)));
     }
 
     private static Production make(Request request) throws IOException {
         return switch (request.platform()) {
-            case "fabric" -> Fabric.production(request);
+            case "fabric" -> Fabric.of(request).production();
             case "forge", "neoforge" -> Forge.of(request).production();
             default -> Paper.provides(request.platform()) ? Paper.production(request) : SAME;
         };

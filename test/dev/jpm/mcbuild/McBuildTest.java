@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -228,6 +229,38 @@ class McBuildTest {
             Result r = new Result("1 a@2", List.of(Path.of("/x/game.jar"), Path.of("/x/library.jar")));
             assertEquals(r, Result.parse(r.json(null)));
             assertEquals("/x/s.jar", ((Map<?, ?>) Jsonc.parse(r.json(Path.of("/x/s.jar")))).get("sources"));
+        }
+    }
+
+    @Nested
+    class Together {
+        @Test
+        void aTaskCanWaitForOneStartedBefore() throws Exception {
+            try (Parallel parallel = new Parallel()) {
+                var one = parallel.start(() -> 1);
+                var two = parallel.start(() -> one.get() + 1);
+                assertEquals(2, two.get());
+            }
+        }
+
+        @Test
+        void failuresStayWhatTheyAreAndTheOthersFinish() {
+            var finished = new AtomicBoolean();
+            var failure = assertThrows(IOException.class, () -> {
+                try (Parallel parallel = new Parallel()) {
+                    var failing = parallel.start(() -> {
+                        throw new IOException("no");
+                    });
+                    parallel.start(() -> {
+                        assertThrows(IOException.class, failing::get);
+                        finished.set(true);
+                        return null;
+                    });
+                    failing.get();
+                }
+            });
+            assertEquals("no", failure.getMessage());
+            assertTrue(finished.get());
         }
     }
 
