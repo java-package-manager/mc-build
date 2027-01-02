@@ -1,15 +1,20 @@
 package dev.jpm.mcbuild;
 
+import dev.jpm.api.log.Log;
+
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,6 +66,54 @@ final class Store {
     }
 
     /**
+     * The file that says what a dependency with an exact version is made of.
+     */
+    static Path result(String name, String spec) {
+        return root().resolve("results").resolve(name + "-" + key(name, spec) + ".json");
+    }
+
+    /**
+     * Marks a file as used now, which keeps {@link Unused} from deleting it.
+     */
+    static Path used(Path file) {
+        try {
+            Files.setLastModifiedTime(file, FileTime.from(Instant.now()));
+        } catch (IOException e) {
+            Log.debug("could not mark " + file + " as used: " + e);
+        }
+        return file;
+    }
+
+    /**
+     * Keeps others from deleting files until it is closed. A process may only have one.
+     */
+    static AutoCloseable use() throws IOException {
+        FileChannel channel = lockFile();
+        channel.lock(0, Long.MAX_VALUE, true);
+        return channel;
+    }
+
+    /**
+     * Keeps others from using files until it is closed, or null when one does already.
+     */
+    static AutoCloseable alone() throws IOException {
+        FileChannel channel = lockFile();
+        FileLock lock = channel.tryLock();
+        if (lock != null) return channel;
+        channel.close();
+        return null;
+    }
+
+    static Path lock(Path work) {
+        return work.resolve("in-use.lock");
+    }
+
+    private static FileChannel lockFile() throws IOException {
+        Path lock = lock(Files.createDirectories(work()));
+        return FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    }
+
+    /**
      * The file {@code path} below {@link #root}, made by {@code producer} when it is not there yet.
      */
     static Path once(String path, Producer producer) {
@@ -71,7 +124,8 @@ final class Store {
      * The file {@code path} below {@link #work}, made by {@code producer} when it is not there yet.
      */
     static Path step(String path, Producer producer) {
-        return once(work().resolve(path), producer);
+        Path file = work().resolve(path);
+        return Files.exists(file) ? used(file) : once(file, producer);
     }
 
     private static Path once(Path target, Producer producer) {

@@ -16,14 +16,18 @@ import org.objectweb.asm.tree.FieldNode;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.stream.Stream;
 
 /**
  * Mapping files as one tree, from Mojang's obfuscated names ({@link #OFFICIAL}) to those of the other namespaces.
@@ -157,14 +161,58 @@ final class Mappings {
     }
 
     /**
+     * Gives a remapper the classes that others are made with, but not those that a library has for a newer Java: it would
+     * go through all of Minecraft again for each Java version that one of the libraries names.
+     */
+    static void readClassPath(TinyRemapper remapper, List<Path> jars) throws IOException {
+        List<FileSystem> open = new ArrayList<>();
+        try {
+            List<Path> folders = new ArrayList<>();
+            for (Path jar : jars) {
+                FileSystem files = FileSystems.newFileSystem(jar);
+                open.add(files);
+                try (Stream<Path> top = Files.list(files.getPath("/"))) {
+                    top.filter(p -> !p.getFileName().toString().startsWith("META-INF")).forEach(folders::add);
+                }
+            }
+            remapper.readClassPath(folders.toArray(Path[]::new));
+        } finally {
+            for (FileSystem files : open) files.close();
+        }
+    }
+
+    /**
+     * Jars without what their methods do, which a remapper would read each time and only needs to rename the arguments of
+     * methods, which are not renamed here. All versions that have a library share the one made of it.
+     */
+    static List<Path> outlines(List<Path> jars) throws IOException {
+        List<Path> out = new ArrayList<>();
+        try (Parallel parallel = new Parallel()) {
+            List<Parallel.Task<Path>> made = jars.stream().map(j -> parallel.start(() -> outline(j))).toList();
+            for (Parallel.Task<Path> outline : made) out.add(outline.get());
+        }
+        return out;
+    }
+
+    private static Path outline(Path jar) throws IOException {
+        return Store.step("outlines/" + Store.key(Store.hash(jar, "SHA-256")) + ".jar", target -> {
+            SortedMap<String, byte[]> classes =
+                    Jars.read(jar,
+                            n -> Jars.isClass(n) && !n.startsWith("META-INF/") && !n.endsWith("module-info.class"));
+            Jars.writeStep(target, Classes.change(classes, Classes.withoutCode()));
+        });
+    }
+
+    /**
      * The classes of a jar in other names, by file name.
      */
-    static SortedMap<String, byte[]> remap(Path jar, List<Path> classpath, MappingTree tree, String from, String to) {
+    static SortedMap<String, byte[]> remap(Path jar, List<Path> classpath, MappingTree tree, String from, String to)
+            throws IOException {
         Map<String, byte[]> out = new ConcurrentSkipListMap<>();
         TinyRemapper remapper = remapper(provider(tree, from, to)).build();
         try {
             remapper.readInputs(jar);
-            remapper.readClassPath(classpath.toArray(Path[]::new));
+            readClassPath(remapper, classpath);
             remapper.apply((name, bytes) -> out.put(name + ".class", bytes));
         } finally {
             remapper.finish();

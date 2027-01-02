@@ -121,18 +121,22 @@ final class Fabric {
         try (Parallel parallel = new Parallel()) {
             var resources = parallel.start(minecraft::resources);
             var libraries = parallel.start(() -> libraries(loader));
+            var outlines = parallel.start(() -> obfuscated ? Mappings.outlines(libraries.get()) : List.<Path>of());
             var resolved = parallel.start(this::resolveMods);
             var mods = parallel.start(() -> mods(resolved.get(), libraries.get()));
             var game = parallel.start(() -> Store.once(folder + file, target -> {
                 parallel.start(this::merged);
                 if (obfuscated) parallel.start(this::tree);
-                List<Path> classpath = libraries.get(), changing = mods.get();
+                List<Path> own = libraries.get(), classpath = outlines.get(), changing = mods.get();
                 merged();
                 if (obfuscated) tree();
-                Parallel.inMemory(() -> Jars.write(target, game(classpath, changing, loader != null)));
+                Parallel.inMemory(
+                        "remapping Minecraft " + minecraft.version,
+                        () -> Jars.write(target, game(own, classpath, changing, loader != null))
+                );
             }));
             var remapped = parallel.start(
-                    () -> obfuscated ? remapMods(mods.get(), libraries.get(), folder) : mods.get()
+                    () -> obfuscated ? remapMods(mods.get(), libraries.get(), outlines.get(), folder) : mods.get()
             );
             if (loader != null) parallel.start(() -> Production.of(request, this::production));
             List<Path> jars = new ArrayList<>(List.of(game.get()));
@@ -193,11 +197,9 @@ final class Fabric {
      */
     private Path merged() {
         return Store.step("minecraft/" + minecraft.version + "/merged-" + Store.key() + ".jar", target -> {
-            try (JarMerger merger = new JarMerger(
-                    minecraft.file("client").toFile(),
-                    minecraft.server().toFile(),
-                    target.toFile()
-            )) {
+            Path client = minecraft.file("client"), server = minecraft.server();
+            try (var ignored = Progress.of("merging client and server of Minecraft " + minecraft.version);
+                    JarMerger merger = new JarMerger(client.toFile(), server.toFile(), target.toFile())) {
                 merger.enableSyntheticParamsOffset();
                 merger.merge();
             }
@@ -215,11 +217,16 @@ final class Fabric {
         return tree = t;
     }
 
-    private SortedMap<String, byte[]> game(List<Path> libraries, List<Path> mods, boolean annotated)
-            throws IOException {
-        SortedMap<String, byte[]> files = Jars.read(merged(), Jars::isClass);
-        files.keySet().removeAll(Jars.classes(libraries));
-        if (obfuscated) files = remap(merged(), files.keySet(), libraries, Mappings.NAMED);
+    private SortedMap<String, byte[]> game(
+            List<Path> libraries,
+            List<Path> classpath,
+            List<Path> mods,
+            boolean annotated
+    ) throws IOException {
+        Set<String> wanted = Jars.classes(List.of(merged()));
+        wanted.removeAll(Jars.classes(libraries));
+        SortedMap<String, byte[]> files =
+                obfuscated ? remap(merged(), wanted, classpath, Mappings.NAMED) : Jars.read(merged(), wanted::contains);
         if (!annotated) files = Classes.change(files, Classes.withoutAnnotations(d -> d.startsWith(ENVIRONMENT)));
         Access access = changesOf(mods);
         return access.isEmpty() ? files : Classes.change(files, Classes.access(access));
@@ -241,30 +248,36 @@ final class Fabric {
     }
 
     /**
-     * Minecraft in intermediary names, which mods are remapped against.
+     * Minecraft in intermediary names, which mods are remapped against, without what its methods do.
      */
-    private Path intermediary(List<Path> libraries) {
+    private Path intermediary(List<Path> libraries, List<Path> outlines) {
         return Store.step("minecraft/" + minecraft.version + "/intermediary-" + Store.key() + ".jar", target -> {
             Path merged = merged();
             tree();
-            Parallel.inMemory(() -> {
+            Parallel.inMemory("remapping Minecraft " + minecraft.version + " for its mods", () -> {
                 Set<String> wanted = Jars.classes(List.of(merged));
                 wanted.removeAll(Jars.classes(libraries));
-                Jars.write(target, remap(merged, wanted, libraries, Mappings.INTERMEDIARY));
+                Path outline = target.resolveSibling("outline.jar");
+                Jars.writeStep(outline, Classes.change(Jars.read(merged, Jars::isClass), Classes.withoutCode()));
+                Jars.writeStep(target, remap(outline, wanted, outlines, Mappings.INTERMEDIARY));
             });
         });
     }
 
-    private List<Path> remapMods(List<Path> mods, List<Path> libraries, String folder) throws IOException {
+    private List<Path> remapMods(List<Path> mods, List<Path> libraries, List<Path> outlines, String folder)
+            throws IOException {
         if (mods.isEmpty()) return List.of();
         List<Path> targets = mods.stream()
                 .map(m -> Store.root().resolve(folder).resolve("mods").resolve(m.getFileName().toString()))
                 .toList();
         if (targets.stream().allMatch(Files::isRegularFile)) return targets;
-        List<Path> classpath = new ArrayList<>(libraries);
-        classpath.add(intermediary(libraries));
+        List<Path> classpath = new ArrayList<>(outlines);
+        classpath.add(intermediary(libraries, outlines));
         tree();
-        Parallel.inMemory(() -> writeRemapped(mods, classpath, folder));
+        Parallel.inMemory(
+                "remapping mods for Minecraft " + minecraft.version,
+                () -> writeRemapped(mods, classpath, folder)
+        );
         return targets;
     }
 
@@ -278,7 +291,7 @@ final class Fabric {
                 tags.put(mod, tag);
                 remapper.readInputs(tag, mod);
             }
-            remapper.readClassPath(classpath.toArray(Path[]::new));
+            Mappings.readClassPath(remapper, classpath);
             for (Path mod : mods) {
                 Map<String, byte[]> classes = new ConcurrentSkipListMap<>();
                 remapper.apply((name, bytes) -> classes.put(name + ".class", bytes), tags.get(mod));

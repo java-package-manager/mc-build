@@ -41,11 +41,12 @@ final class Parallel implements AutoCloseable {
 
     /**
      * Does what holds a whole Minecraft in memory, of which only as many run at the same time as the heap has room for.
-     * It must not wait for other tasks or files that need this too: those have to be there before.
+     * It must not wait for other tasks or files that need this too: those have to be there before. {@code what} says what
+     * it does, for {@link Progress}.
      */
-    static void inMemory(Work work) throws IOException {
+    static void inMemory(String what, Work work) throws IOException {
         MEMORY.acquireUninterruptibly();
-        try {
+        try (var ignored = Progress.of(what)) {
             work.run();
         } finally {
             MEMORY.release();

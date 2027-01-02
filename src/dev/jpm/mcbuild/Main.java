@@ -10,10 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -57,12 +56,30 @@ public final class Main {
         switch (command) {
             case "resolve" -> {
                 if (args.length < 2) throw new McBuildException("resolve needs a name and a version");
-                Result result = resolve(args[1], args.length > 2 ? args[2] : "");
-                stdout.write(result.json(sources(result)).getBytes(StandardCharsets.UTF_8));
+                using(() -> {
+                    Result result = resolve(args[1], args.length > 2 ? args[2] : "");
+                    stdout.write(result.json(sources(result)).getBytes(StandardCharsets.UTF_8));
+                });
             }
-            case "prepare" -> prepare(projectDir(), jobs(Arrays.asList(args).subList(1, args.length)));
-            case "package" -> Packaging.finish(projectDir());
+            case "prepare" -> {
+                using(() -> prepare(projectDir(), jobs(Arrays.asList(args).subList(1, args.length))));
+                Unused.delete();
+            }
+            case "package" -> {
+                using(() -> Packaging.finish(projectDir()));
+                Unused.delete();
+            }
             default -> throw new McBuildException("mc-build has no command \"" + command + "\"");
+        }
+    }
+
+    private static void using(Parallel.Work work) throws IOException {
+        try (AutoCloseable ignored = Store.use()) {
+            work.run();
+        } catch (IOException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(e);
         }
     }
 
@@ -76,18 +93,27 @@ public final class Main {
      */
     static Result resolve(String name, String spec) throws IOException {
         Request request = Request.parse(name, spec);
-        Path known = Store.root().resolve("results").resolve(name + "-" + Store.key(name, request.spec()) + ".json");
+        Path known = Store.result(name, request.spec());
         if (request.exact() && Files.isRegularFile(known)) {
             Result r = Result.parse(Files.readString(known)).in(Store.root());
-            if (r.exists()) return r;
+            if (r.exists()) {
+                Store.used(known);
+                return r;
+            }
             Files.delete(known);
         }
+        long started = System.nanoTime();
         Log.step("Preparing", name + " " + request.spec());
-        Result made = kept(make(request));
-        Production.of(Request.parse(name, made.version()));
-        Path answer = Store.root().resolve("results").resolve(name + "-" + Store.key(name, made.version()) + ".json");
+        Result made;
+        try (Progress progress = Progress.show(1)) {
+            made = kept(make(request));
+            Production.of(Request.parse(name, made.version()));
+            if (progress != null) progress.advance();
+        }
+        Path answer = Store.result(name, made.version());
         Files.createDirectories(answer.getParent());
         Files.writeString(answer, made.relativeTo(Store.root()).json(null));
+        Log.step("Prepared", name + " in " + Progress.time(started));
         return made;
     }
 
@@ -132,14 +158,11 @@ public final class Main {
      */
     private static Path sources(Result result) {
         Path game = result.jars().getFirst();
-        Path relative = Store.root().relativize(game);
-        String path = relative.resolveSibling(game.getFileName().toString().replaceFirst("\\.jar$", "-sources.jar"))
-                .toString();
-        Path target = Store.root().resolve(path);
+        Path target = sourcesOf(game);
         if (Files.isRegularFile(target)) return target;
         if (System.getenv("MC_BUILD_SOURCES") == null) return null;
         Log.step("Decompiling", game.getFileName().toString());
-        return Store.once(path, out -> {
+        return Store.once(Store.root().relativize(target).toString(), out -> {
             List<String> args = new ArrayList<>(List.of("--log-level=error", "--decompile-generics=true"));
             for (Path library : result.jars().subList(1, result.jars().size())) args.add("-e=" + library);
             args.add(game.toString());
@@ -148,6 +171,13 @@ public final class Main {
             Tool.run("Decompiling " + game.getFileName(), List.of(vineflower), null, List.of("-Xmx4g"), args,
                     out.getParent());
         });
+    }
+
+    /**
+     * Where the decompiled sources of a game's jar are, when they are made.
+     */
+    static Path sourcesOf(Path game) {
+        return game.resolveSibling(game.getFileName().toString().replaceFirst("\\.jar$", "-sources.jar"));
     }
 
     private static int jobs(List<String> args) {
@@ -167,26 +197,24 @@ public final class Main {
      * Makes what the manifests of a project name, without asking jpm about the project, which would make it one by one.
      */
     private static void prepare(Path project, int jobs) throws IOException {
-        Set<List<String>> wanted = new LinkedHashSet<>();
-        Map<String, Object> root = Json.parse(Files.readString(project.resolve("project.jsonc")));
-        collect(root, wanted);
-        for (String module : Json.strings(root, "workspace"))
-            collect(Json.parse(Files.readString(project.resolve(module).resolve("project.jsonc"))), wanted);
-        Map<String, Object> locked = locked(project);
+        Map<List<String>, Modules.Use> wanted = new LinkedHashMap<>();
+        for (Modules.Use use : Modules.uses(project)) wanted.putIfAbsent(List.of(use.name(), use.version()), use);
         List<String> failures = new ArrayList<>();
-        try (var pool = Executors.newFixedThreadPool(jobs)) {
-            List<Future<Result>> running = new ArrayList<>();
-            for (List<String> w : wanted) {
-                String version = Json.string(locked.get(PREFIX + w.getFirst()), "version");
-                running.add(pool.submit(() -> resolve(w.getFirst(), version == null ? w.getLast() : version)));
+        try (Progress progress = Progress.show(wanted.size()); var pool = Executors.newFixedThreadPool(jobs)) {
+            Map<Modules.Use, Future<Result>> running = new LinkedHashMap<>();
+            for (Modules.Use use : wanted.values()) {
+                running.put(use, pool.submit(() -> {
+                    Result made = resolve(use.name(), use.version());
+                    if (progress != null) progress.advance();
+                    return made;
+                }));
             }
-            int i = 0;
-            for (List<String> w : wanted) {
+            for (Map.Entry<Modules.Use, Future<Result>> r : running.entrySet()) {
                 try {
-                    running.get(i++).get();
+                    r.getValue().get();
                 } catch (ExecutionException e) {
                     Log.debug(Log.stackTraceText(e.getCause()));
-                    failures.add(w.getFirst() + ": " + e.getCause().getMessage());
+                    failures.add(r.getKey().name() + ": " + e.getCause().getMessage());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new McBuildException("interrupted");
@@ -195,20 +223,5 @@ public final class Main {
         }
         if (!failures.isEmpty()) throw new McBuildException(String.join("\n", failures));
         Log.step("Prepared", wanted.size() + " of " + wanted.size());
-    }
-
-    private static Map<String, Object> locked(Path project) throws IOException {
-        Path lock = project.resolve("project.lock");
-        return Files.isRegularFile(lock) ? Json.object(Json.parse(Files.readString(lock)), "packages") : Map.of();
-    }
-
-    private static void collect(Map<String, Object> manifest, Set<List<String>> wanted) {
-        for (String scope : List.of("runtime", "dev", "test")) {
-            for (Map.Entry<String, Object> d : Json.object(manifest, scope).entrySet()) {
-                if (!d.getKey().startsWith(PREFIX)) continue;
-                String spec = d.getValue() instanceof String s ? s : Json.string(d.getValue(), "version");
-                wanted.add(List.of(d.getKey().substring(PREFIX.length()), spec == null ? "" : spec));
-            }
-        }
     }
 }

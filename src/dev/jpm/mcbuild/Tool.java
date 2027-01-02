@@ -48,7 +48,7 @@ final class Tool {
         command.addAll(args);
         Log.debug(String.join(" ", command));
         Path log = Files.createTempFile("mc-build", ".log");
-        try {
+        try (var ignored = Progress.of(what)) {
             Process process = new ProcessBuilder(command)
                     .directory(dir.toFile())
                     .redirectErrorStream(true)

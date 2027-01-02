@@ -16,6 +16,8 @@ import java.util.TreeMap;
 final class Mojang {
     private static final String MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
+    private static List<?> published;
+
     final String version;
     private final Path json;
     private final Map<String, Object> meta;
@@ -31,7 +33,7 @@ final class Mojang {
      */
     static Mojang version(String version) {
         Path json = Store.step("minecraft/" + version + "/version.json", target -> {
-            for (Object v : Json.list(Json.parse(Net.text(MANIFEST)), "versions")) {
+            for (Object v : published()) {
                 if (!version.equals(Json.string(v, "id"))) continue;
                 Net.download(Json.string(v, "url"), Json.string(v, "sha1"), target);
                 return;
@@ -43,6 +45,14 @@ final class Mojang {
         } catch (IOException e) {
             throw new McBuildException("Could not read " + json, e);
         }
+    }
+
+    /**
+     * Mojang's list of versions, asked for once however many are made.
+     */
+    private static synchronized List<?> published() {
+        if (published == null) published = Json.list(Json.parse(Net.text(MANIFEST)), "versions");
+        return published;
     }
 
     /**
@@ -69,7 +79,11 @@ final class Mojang {
         String extension = download.endsWith("_mappings") ? ".txt" : ".jar";
         return Store.step(
                 "minecraft/" + version + "/" + download + extension,
-                target -> Net.download(Json.string(d, "url"), Json.string(d, "sha1"), target)
+                target -> {
+                    try (var ignored = Progress.of("downloading Minecraft " + version + "'s " + download)) {
+                        Net.download(Json.string(d, "url"), Json.string(d, "sha1"), target);
+                    }
+                }
         );
     }
 
@@ -126,9 +140,12 @@ final class Mojang {
      */
     Path resources() {
         return Store.once("resources/minecraft-" + version + "-resources.jar", target -> {
-            SortedMap<String, byte[]> files = new TreeMap<>(resources(server()));
-            files.putAll(resources(file("client")));
-            Jars.write(target, files);
+            Path server = server(), client = file("client");
+            try (var ignored = Progress.of("packing the resources of Minecraft " + version)) {
+                SortedMap<String, byte[]> files = new TreeMap<>(resources(server));
+                files.putAll(resources(client));
+                Jars.write(target, files);
+            }
         });
     }
 

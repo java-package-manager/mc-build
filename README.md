@@ -101,6 +101,8 @@ Every Minecraft is made once per machine, for all projects.
   libraries and the names to finish mods with, about 35 MB for each version.
 - `~/.jpm/mc-build-work` has downloads and steps in between. It is several times larger and can be deleted at any time.
 
+After a build, mc-build deletes what no build has used for 14 days from both. A version that is needed again is made again.
+
 [setup-jpm](https://github.com/java-package-manager/setup-jpm) caches the first one in GitHub Actions; elsewhere, cache
 `~/.jpm/extension-cache`. With it and a `project.lock`, a build neither downloads nor patches Minecraft.
 
