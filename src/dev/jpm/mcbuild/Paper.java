@@ -70,7 +70,8 @@ final class Paper {
         String clip = Json.string(config, "mojangMappedPaperclipFile");
         String paperclip = clip != null ? clip : Json.string(build, "mojangMappedPaperclipFile");
         try (Parallel parallel = new Parallel()) {
-            var resolved = parallel.start(() -> all.resolve(dependencies(all, coordinates, config, parallel), pins));
+            var resolved =
+                    parallel.start(() -> all.resolve(dependencies(all, coordinates, config, pins, parallel), pins));
             var game = parallel.start(() -> Store.once(name + "/" + Store.key(coordinates) + "/" + name + ".jar",
                     target -> {
                         Path patched = patch(coordinates, Jars.read(bundle, paperclip), minecraft, target.getParent());
@@ -102,6 +103,7 @@ final class Paper {
             Maven maven,
             String coordinates,
             Map<String, Object> config,
+            Map<String, String> pins,
             Parallel parallel
     ) throws IOException {
         Map<String, Object> build = Json.object(config, "buildData");
@@ -114,7 +116,7 @@ final class Paper {
         List<Parallel.Task<List<Maven.Dep>>> servers = new ArrayList<>();
         for (String mache : Json.strings(Json.object(config, "mache"), "coordinates"))
             for (String server : List.of(coordinates, mache))
-                servers.add(parallel.start(() -> serverDependencies(maven, server)));
+                servers.add(parallel.start(() -> serverDependencies(maven, server, pins)));
         for (Parallel.Task<List<Maven.Dep>> server : servers) deps.addAll(server.get());
         return deps;
     }
@@ -122,7 +124,8 @@ final class Paper {
     /**
      * The libraries that newer dev bundles, and the mache with Minecraft's own, only name in their Gradle metadata.
      */
-    private static List<Maven.Dep> serverDependencies(Maven maven, String coordinates) throws IOException {
+    private static List<Maven.Dep> serverDependencies(Maven maven, String coordinates, Map<String, String> pins)
+            throws IOException {
         Map<String, Object> module = Json.parse(Files.readString(maven.file(coordinates + "@module")));
         List<Maven.Dep> out = new ArrayList<>();
         for (Object variant : Json.list(module, "variants")) {
@@ -134,7 +137,8 @@ final class Paper {
                 String ga = Json.string(d, "group") + ":" + Json.string(d, "module");
                 if (v == null || ga.equals(MACHE)) continue;
                 boolean bom = Json.object(d, "attributes").containsKey("org.gradle.category");
-                if (bom || ga.endsWith("-api")) maven.managed(ga + ":" + v).forEach(managed::putIfAbsent);
+                if (bom || ga.endsWith("-api"))
+                    maven.managed(ga + ":" + pins.getOrDefault(ga, v)).forEach(managed::putIfAbsent);
             }
             for (Object d : dependencies) {
                 String ga = Json.string(d, "group") + ":" + Json.string(d, "module");

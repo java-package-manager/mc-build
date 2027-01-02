@@ -15,10 +15,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -262,6 +266,141 @@ class McBuildTest {
             assertEquals("no", failure.getMessage());
             assertTrue(finished.get());
         }
+    }
+
+    @Nested
+    class Cleaning {
+        private static final Instant NOW = Instant.parse("2027-01-31T00:00:00Z");
+
+        @TempDir
+        Path dir;
+
+        private Path file(String path, int days) throws IOException {
+            return file(path, days, path);
+        }
+
+        private Path file(String path, int days, String text) throws IOException {
+            Path file = dir.resolve(path);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, text);
+            Files.setLastModifiedTime(file, FileTime.from(NOW.minus(Duration.ofDays(days))));
+            return file;
+        }
+
+        private void dependency(String name, int days, String... jars) throws IOException {
+            file("results/" + name + ".json", days, new Result("1", Stream.of(jars).map(Path::of).toList()).json(null));
+            file("production/" + name + ".gz", 30);
+        }
+
+        private List<String> left() throws IOException {
+            try (Stream<Path> all = Files.walk(dir)) {
+                return all.filter(f -> !f.equals(dir)).map(f -> dir.relativize(f).toString().replace('\\', '/'))
+                        .sorted()
+                        .toList();
+            }
+        }
+
+        @Test
+        void aVersionGoesWithWhatOnlyItNeeds() throws IOException {
+            dependency("fabric-1", 15, "fabric-1/k/game.jar", "libraries/a/a.jar", "libraries/b/b.jar");
+            dependency("fabric-2", 13, "fabric-2/k/game.jar", "libraries/b/b.jar");
+            for (String f : List.of("fabric-1/k/game.jar", "fabric-1/k/game-sources.jar", "fabric-2/k/game.jar",
+                    "fabric-2/k/game-sources.jar", "libraries/a/a.jar", "libraries/b/b.jar"))
+                file(f, 30);
+            assertTrue(Unused.inRoot(dir, NOW) > 0);
+            assertEquals(List.of("fabric-2", "fabric-2/k", "fabric-2/k/game-sources.jar", "fabric-2/k/game.jar",
+                    "libraries", "libraries/b", "libraries/b/b.jar", "production", "production/fabric-2.gz", "results",
+                    "results/fabric-2.json"), left());
+        }
+
+        @Test
+        void whatMayStillBeMadeStays() throws IOException {
+            file("libraries/a/a.jar", 0);
+            file("libraries/b/.part1/b.jar", 2);
+            Unused.inRoot(dir, NOW);
+            assertEquals(List.of("libraries", "libraries/a", "libraries/a/a.jar"), left());
+        }
+
+        @Test
+        void theFilesOfAnArtifactStayTogether() throws IOException {
+            file("maven/g/a/1/a-1.jar", 1);
+            file("maven/g/a/1/a-1.pom", 30);
+            file("maven/g/a/2/a-2.jar", 30);
+            file("maven/g/a/2/a-2.pom", 30);
+            file("minecraft/1/client.jar", 30);
+            file("minecraft/1/server.jar", 1);
+            file("in-use.lock", 30);
+            Unused.inWork(dir, NOW);
+            assertEquals(List.of("in-use.lock", "maven", "maven/g", "maven/g/a", "maven/g/a/1", "maven/g/a/1/a-1.jar",
+                    "maven/g/a/1/a-1.pom", "minecraft", "minecraft/1", "minecraft/1/server.jar"), left());
+        }
+
+        @Test
+        void nothingToCleanIsFine() throws IOException {
+            assertEquals(0, Unused.inRoot(dir.resolve("none"), NOW) + Unused.inWork(dir.resolve("none"), NOW));
+        }
+    }
+
+    @Nested
+    class Projects {
+        @TempDir
+        Path dir;
+
+        private void write(String file, String text) throws IOException {
+            Files.createDirectories(dir.resolve(file).getParent());
+            Files.writeString(dir.resolve(file), text);
+        }
+
+        @Test
+        void usesAreReadFromManifestsAndTheLock() throws IOException {
+            write("project.jsonc", """
+                    { "name": "root", "version": "2.0", "workspace": ["a", "b"] }
+                    """);
+            write("a/project.jsonc", """
+                    { "name": "a", "dev": { "ext:mc-build/paper-1": "latest", "g:a": "1" } }
+                    """);
+            write("b/project.jsonc", """
+                    { "name": "b", "version": "3", "artifactName": "mod", "isolated": true,
+                      "dev": { "ext:mc-build/paper-1": { "version": "4" }, "ext:mc-build/forge-1": "5" } }
+                    """);
+            write("project.lock", """
+                    { "packages": { "ext:mc-build/paper-1": { "version": "1.1" } },
+                      "isolated": { "b": { "packages": { "ext:mc-build/paper-1": { "version": "4.0" } } } } }
+                    """);
+            List<Modules.Use> uses = Modules.uses(dir);
+            assertEquals(List.of("1.1", "4.0", "5"), uses.stream().map(Modules.Use::version).toList());
+            assertEquals(List.of("paper-1", "paper-1", "forge-1"), uses.stream().map(Modules.Use::name).toList());
+            assertNull(uses.getLast().locked());
+            assertEquals(dir.resolve("a/dist/a-2.0.jar"), uses.getFirst().jar());
+            assertEquals(dir.resolve("b/dist/mod-3-bundle.jar"), uses.getLast().bundle());
+        }
+    }
+
+    @Test
+    void progressNamesAFewOfWhatIsRunning() {
+        try (var a = Progress.of("a"); var again = Progress.of("a"); var b = Progress.of("b")) {
+            assertEquals("a, b", Progress.text());
+            try (var c = Progress.of("c"); var d = Progress.of("d")) {
+                assertEquals("a, b, c and 1 more", Progress.text());
+            }
+        }
+        assertEquals("", Progress.text());
+    }
+
+    @Test
+    void anOutlineKeepsMembersButNotWhatTheyDo() {
+        ClassWriter writer = new ClassWriter(0);
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, "a/B", null, "java/lang/Object", new String[]{"a/C"});
+        var method = writer.visitMethod(Opcodes.ACC_PUBLIC, "run", "()V", null, null);
+        method.visitCode();
+        method.visitInsn(Opcodes.RETURN);
+        method.visitMaxs(0, 1);
+        method.visitEnd();
+        ClassNode node = new ClassNode();
+        new ClassReader(Classes.withoutCode().apply(writer.toByteArray())).accept(node, 0);
+        assertEquals(List.of("a/C"), node.interfaces);
+        assertEquals("run", node.methods.getFirst().name);
+        assertEquals(0, node.methods.getFirst().instructions.size());
     }
 
     @Test

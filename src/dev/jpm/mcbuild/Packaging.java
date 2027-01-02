@@ -1,10 +1,6 @@
 package dev.jpm.mcbuild;
 
-import dev.jpm.api.client.JpmClient;
-import dev.jpm.api.client.LoadOptions;
 import dev.jpm.api.log.Log;
-import dev.jpm.api.model.Dependency;
-import dev.jpm.api.model.Module;
 import net.fabricmc.tinyremapper.IMappingProvider;
 import net.fabricmc.tinyremapper.TinyRemapper;
 import net.fabricmc.tinyremapper.extension.mixin.MixinExtension;
@@ -15,6 +11,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
@@ -38,33 +36,38 @@ final class Packaging {
      * Finishes the bundles of every module that depends on one of mc-build's platforms.
      */
     static void finish(Path project) throws IOException {
-        String exe = System.getenv("JPM_EXE");
-        List<Module> modules;
-        try (JpmClient client = JpmClient.start(
-                List.of(exe == null || exe.isBlank() ? "jpm" : exe, "api"),
-                project,
-                Map.of(),
-                "mc-build",
-                BuildConfig.VERSION
-        )) {
-            modules = client.load(project, new LoadOptions(false, false, false)).modules();
+        Map<Path, List<Modules.Use>> byBundle = new LinkedHashMap<>();
+        for (Modules.Use use : Modules.uses(project)) {
+            if (use.locked() == null) continue;
+            Path known = Store.result(use.name(), use.locked());
+            if (Files.exists(known)) Store.used(known);
+            byBundle.computeIfAbsent(use.bundle(), b -> new ArrayList<>()).add(use);
         }
-        for (Module m : modules) {
-            for (Dependency d : m.dependencies()) {
-                if (!d.key().startsWith(Main.PREFIX) || d.resolved() == null || m.jar() == null) continue;
-                String name = d.key().substring(Main.PREFIX.length());
-                Path bundle =
-                        m.jar().resolveSibling(m.jar().getFileName().toString().replaceFirst("\\.jar$", "-bundle.jar"));
-                Request request = Request.parse(name, d.resolved());
-                if (Files.isRegularFile(bundle)) {
-                    if (finish(request, bundle)) Log.step("Finished", project.relativize(bundle) + " for " + name);
-                } else if (Files.isRegularFile(m.jar()) && isMod(m.jar()) && Production.of(request).names() != null) {
-                    Log.warn(m.name() + " is a mod or plugin for " + name
-                            + ", which runs with other names than it is compiled"
-                            + " with: set \"package\": \"bundle\" for a jar that works there");
-                }
+        try (Parallel parallel = new Parallel()) {
+            List<Parallel.Task<List<Modules.Use>>> finished =
+                    byBundle.values().stream().map(uses -> parallel.start(() -> finish(uses))).toList();
+            for (Parallel.Task<List<Modules.Use>> uses : finished)
+                for (Modules.Use use : uses.get())
+                    Log.step("Finished", project.relativize(use.bundle()) + " for " + use.name());
+        }
+    }
+
+    /**
+     * Finishes the bundle of one module. Returns those of its dependencies that it was changed for.
+     */
+    private static List<Modules.Use> finish(List<Modules.Use> uses) throws IOException {
+        List<Modules.Use> out = new ArrayList<>();
+        for (Modules.Use use : uses) {
+            Request request = Request.parse(use.name(), use.locked());
+            if (Files.isRegularFile(use.bundle())) {
+                if (finish(request, use.bundle())) out.add(use);
+            } else if (Files.isRegularFile(use.jar()) && isMod(use.jar()) && Production.of(request).names() != null) {
+                Log.warn(use.module() + " is a mod or plugin for " + use.name()
+                        + ", which runs with other names than it is compiled"
+                        + " with: set \"package\": \"bundle\" for a jar that works there");
             }
         }
+        return out;
     }
 
     private static boolean isMod(Path jar) throws IOException {
@@ -92,8 +95,20 @@ final class Packaging {
         wanted.entrySet().removeIf(w -> w.getValue().equals(main.getValue(w.getKey())));
         if (wanted.isEmpty()) return false;
         wanted.forEach(main::putValue);
+        if (production.names() == null) {
+            write(bundle, manifest, new TreeMap<>());
+            return true;
+        }
+        Result built = Main.resolve(request.platform() + "-" + request.minecraft(), request.spec());
+        List<Path> classpath = Mappings.outlines(built.jars());
+        Parallel.inMemory("finishing " + bundle.getFileName(),
+                () -> write(bundle, manifest, remapped(bundle, production.names(), classpath)));
+        return true;
+    }
+
+    private static void write(Path bundle, Manifest manifest, SortedMap<String, byte[]> changed) throws IOException {
         SortedMap<String, byte[]> files = Jars.read(bundle, n -> true);
-        if (production.names() != null) files.putAll(remapped(bundle, production.names(), request));
+        files.putAll(changed);
         ByteArrayOutputStream after = new ByteArrayOutputStream();
         manifest.write(after);
         files.put("META-INF/MANIFEST.MF", after.toByteArray());
@@ -104,17 +119,15 @@ final class Packaging {
         } finally {
             Files.deleteIfExists(part);
         }
-        return true;
     }
 
-    private static SortedMap<String, byte[]> remapped(Path bundle, IMappingProvider names, Request request)
+    private static SortedMap<String, byte[]> remapped(Path bundle, IMappingProvider names, List<Path> classpath)
             throws IOException {
-        Result built = Main.resolve(request.platform() + "-" + request.minecraft(), request.spec());
         Map<String, byte[]> out = new ConcurrentSkipListMap<>();
         TinyRemapper remapper = Mappings.remapper(names).extension(new MixinExtension()).build();
         try {
             remapper.readInputs(bundle);
-            remapper.readClassPath(built.jars().toArray(Path[]::new));
+            Mappings.readClassPath(remapper, classpath);
             remapper.apply((name, bytes) -> {
                 boolean special = name.startsWith("META-INF/versions/") || name.endsWith("module-info");
                 if (!special) out.put(name + ".class", bytes);

@@ -188,7 +188,7 @@ final class Forge {
         List<Path> classpath = obfuscated ? libraries.get() : List.of();
         Names known = names.get();
         mcp.mappings();
-        Parallel.inMemory(() -> {
+        Parallel.inMemory("remapping " + coordinates(), () -> {
             SortedMap<String, byte[]> files = files(clean, patched, universal);
             if (obfuscated) files = deobfuscated(files, classpath, dir);
             files = Classes.change(files, Classes.access(accessTransformers()));
@@ -212,7 +212,7 @@ final class Forge {
         Mappings.srg(tree, mcp.mappings());
         Mappings.describeFields(tree, files);
         Path jar = dir.resolve("obfuscated.jar");
-        Jars.write(jar, files);
+        Jars.writeStep(jar, files);
         SortedMap<String, byte[]> out = new TreeMap<>(files);
         out.keySet().removeIf(Jars::isClass);
         out.putAll(Mappings.remap(jar, classpath, tree, Mappings.OFFICIAL, Mappings.SRG));

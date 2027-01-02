@@ -13,8 +13,10 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Reads jars into memory and writes them so that the same content always gives the same bytes, which project.lock
@@ -77,6 +79,20 @@ final class Jars {
             if (manifest != null) out.file("META-INF/MANIFEST.MF", manifest);
             for (Map.Entry<String, byte[]> e : files.entrySet())
                 if (!e.getKey().equals("META-INF/MANIFEST.MF")) out.file(e.getKey(), e.getValue());
+        }
+    }
+
+    /**
+     * Writes a jar that only steps in between read: faster, and with bytes that depend on the JDK.
+     */
+    static void writeStep(Path jar, SortedMap<String, byte[]> files) throws IOException {
+        try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(jar)))) {
+            out.setLevel(Deflater.BEST_SPEED);
+            for (Map.Entry<String, byte[]> e : files.entrySet()) {
+                out.putNextEntry(new ZipEntry(e.getKey()));
+                out.write(e.getValue());
+                out.closeEntry();
+            }
         }
     }
 

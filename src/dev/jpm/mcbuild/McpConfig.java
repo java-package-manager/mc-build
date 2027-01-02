@@ -163,7 +163,7 @@ final class McpConfig {
                 .map(MappingTree.ClassMapping::getSrcName)
                 .map(n -> n + ".class")
                 .collect(Collectors.toSet());
-        Jars.write(target, Jars.read(jar, n -> Jars.isClass(n) && (own.isEmpty() || own.contains(n))));
+        Jars.writeStep(target, Jars.read(jar, n -> Jars.isClass(n) && (own.isEmpty() || own.contains(n))));
         return target;
     }
 

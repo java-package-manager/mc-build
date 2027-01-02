@@ -24,12 +24,15 @@ import org.eclipse.aether.spi.connector.checksum.ChecksumPolicy;
 import org.eclipse.aether.spi.connector.checksum.ChecksumPolicyProvider;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
+import org.eclipse.aether.transfer.AbstractTransferListener;
 import org.eclipse.aether.transfer.ChecksumFailureException;
+import org.eclipse.aether.transfer.TransferEvent;
 import org.eclipse.aether.transfer.TransferResource;
 import org.eclipse.aether.util.artifact.JavaScopes;
 import org.eclipse.aether.util.artifact.SubArtifact;
 import org.eclipse.aether.util.graph.transformer.ConfigurableVersionSelector;
 import org.eclipse.aether.util.graph.transformer.ConflictResolver;
+import org.eclipse.aether.util.repository.DefaultMirrorSelector;
 import org.eclipse.aether.util.repository.SimpleArtifactDescriptorPolicy;
 import org.eclipse.aether.version.Version;
 
@@ -51,6 +54,7 @@ import java.util.regex.Pattern;
  */
 final class Maven {
     static final String CENTRAL = "https://repo1.maven.org/maven2/";
+    private static final String CENTRAL_TOO = "https://repo.maven.apache.org/maven2/";
     static final String MOJANG = "https://libraries.minecraft.net/";
     static final String FABRIC = "https://maven.fabricmc.net/";
     static final String FORGE = "https://maven.minecraftforge.net/";
@@ -171,13 +175,28 @@ final class Maven {
         }
     }
 
+    /**
+     * Logs what is asked for like {@link Net} does.
+     */
+    private static final class Requests extends AbstractTransferListener {
+        @Override
+        public void transferInitiated(TransferEvent event) {
+            TransferResource r = event.getResource();
+            Log.debug("downloading " + r.getRepositoryUrl() + r.getResourceName());
+        }
+    }
+
     private static final RepositorySystem SYSTEM = new Supplier().get();
+    /**
+     * One for the whole process, as each remembers the POMs it read and what repositories answered.
+     */
+    private static final RepositorySystemSession SESSION = session();
 
     private final List<RemoteRepository> repositories;
     private final List<String> urls;
 
     Maven(List<String> urls) {
-        this.urls = List.copyOf(new LinkedHashSet<>(urls));
+        this.urls = urls.stream().map(u -> u.equals(CENTRAL_TOO) ? CENTRAL : u).distinct().toList();
         RepositoryPolicy policy = new RepositoryPolicy(
                 true,
                 RepositoryPolicy.UPDATE_POLICY_ALWAYS,
@@ -198,10 +217,14 @@ final class Maven {
         return new Maven(all);
     }
 
-    private RepositorySystemSession.CloseableSession session() {
+    private static RepositorySystemSession session() {
+        DefaultMirrorSelector mirrors = new DefaultMirrorSelector();
+        mirrors.add(Store.key(CENTRAL), CENTRAL, "default", false, false, "central", "default");
         return new SessionBuilderSupplier(SYSTEM).get()
                 .withLocalRepositoryBaseDirectories(Store.work().resolve("maven"))
                 .setOffline(Store.offline())
+                .setTransferListener(new Requests())
+                .setMirrorSelector(mirrors)
                 .setSystemProperties(System.getProperties())
                 .setArtifactDescriptorPolicy(new SimpleArtifactDescriptorPolicy(true, false))
                 .setConfigProperty(
@@ -213,6 +236,7 @@ final class Maven {
                 .setConfigProperty("aether.syncContext.named.factory", "file-lock")
                 .setConfigProperty("aether.syncContext.named.nameMapper", "file-gav")
                 .setConfigProperty("aether.syncContext.named.time", 600L)
+                .setConfigProperty("aether.remoteRepositoryFilter.prefixes", false)
                 .setConfigProperty("aether.connector.userAgent", "jpm-mc-build")
                 .setConfigProperty("aether.connector.basic.threads", CONNECTIONS)
                 .setConfigProperty("aether.dependencyCollector.bf.threads", CONNECTIONS)
@@ -236,10 +260,12 @@ final class Maven {
      * The file of one artifact.
      */
     Path file(String coordinates) {
-        try (var session = session()) {
-            return SYSTEM.resolveArtifact(session, new ArtifactRequest(artifact(coordinates), repositories, null))
-                    .getArtifact()
-                    .getPath();
+        try (var ignored = Progress.of("downloading " + coordinates)) {
+            return Store.used(
+                    SYSTEM.resolveArtifact(SESSION, new ArtifactRequest(artifact(coordinates), repositories, null))
+                            .getArtifact()
+                            .getPath()
+            );
         } catch (RepositoryException e) {
             throw new McBuildException("Could not get " + coordinates + ": " + reason(e), e);
         }
@@ -265,16 +291,16 @@ final class Maven {
                     new Dependency(artifact(pin.getKey() + ":" + pin.getValue()), JavaScopes.COMPILE)
             );
         }
-        try (var session = session()) {
+        try (var ignored = Progress.of("resolving libraries")) {
             Map<String, Resolved> out = new LinkedHashMap<>();
             DependencyRequest request = new DependencyRequest(collect, null);
-            for (ArtifactResult r : results(session, request)) {
+            for (ArtifactResult r : results(request)) {
                 Artifact a = r.getArtifact();
                 if (!a.getExtension().equals("jar")) continue;
                 String ga = a.getGroupId() + ":" + a.getArtifactId();
                 String id = ga + (a.getClassifier().isEmpty() ? "" : ":" + a.getClassifier());
                 String snapshot = a.isSnapshot() ? ga + "@" + a.getVersion() : null;
-                out.putIfAbsent(id, new Resolved(id, a.getPath(), snapshot));
+                out.putIfAbsent(id, new Resolved(id, Store.used(a.getPath()), snapshot));
             }
             return List.copyOf(out.values());
         } catch (RepositoryException e) {
@@ -286,10 +312,10 @@ final class Maven {
      * The versions that a package's POM, or a BOM, gives to others, by {@code group:artifact}.
      */
     Map<String, String> managed(String coordinates) {
-        try (var session = session()) {
+        try {
             var request = new ArtifactDescriptorRequest(artifact(coordinates), repositories, null);
             Map<String, String> out = new LinkedHashMap<>();
-            for (Dependency d : SYSTEM.readArtifactDescriptor(session, request).getManagedDependencies()) {
+            for (Dependency d : SYSTEM.readArtifactDescriptor(SESSION, request).getManagedDependencies()) {
                 Artifact a = d.getArtifact();
                 out.putIfAbsent(a.getGroupId() + ":" + a.getArtifactId(), a.getVersion());
             }
@@ -303,25 +329,24 @@ final class Maven {
      * Resolves dependencies, without those whose POM says that they have no jar: some are only a list of other
      * dependencies, and some a zip of data for the tools that build a platform. Any other missing jar is an error.
      */
-    private List<ArtifactResult> results(RepositorySystemSession session, DependencyRequest request)
-            throws RepositoryException {
+    private List<ArtifactResult> results(DependencyRequest request) throws RepositoryException {
         try {
-            return SYSTEM.resolveDependencies(session, request).getArtifactResults();
+            return SYSTEM.resolveDependencies(SESSION, request).getArtifactResults();
         } catch (DependencyResolutionException e) {
             List<ArtifactResult> found = new ArrayList<>();
             for (ArtifactResult r : e.getResult().getArtifactResults()) {
                 if (r.isResolved()) found.add(r);
-                else if (!hasNoJar(session, r.getRequest().getArtifact())) throw e;
+                else if (!hasNoJar(r.getRequest().getArtifact())) throw e;
             }
             if (found.isEmpty()) throw e;
             return found;
         }
     }
 
-    private boolean hasNoJar(RepositorySystemSession session, Artifact a) {
+    private boolean hasNoJar(Artifact a) {
         try {
             Artifact pom = new SubArtifact(a, "", "pom");
-            Path file = SYSTEM.resolveArtifact(session, new ArtifactRequest(pom, repositories, null))
+            Path file = SYSTEM.resolveArtifact(SESSION, new ArtifactRequest(pom, repositories, null))
                     .getArtifact()
                     .getPath();
             return NO_JAR.matcher(Files.readString(file)).find();
@@ -350,9 +375,11 @@ final class Maven {
      * The jar next to an artifact with another classifier, or null when none is published.
      */
     Path classified(String coordinates, String classifier) {
-        try (var session = session()) {
+        try {
             Artifact a = new SubArtifact(artifact(coordinates), classifier, "jar");
-            return SYSTEM.resolveArtifact(session, new ArtifactRequest(a, repositories, null)).getArtifact().getPath();
+            return Store.used(
+                    SYSTEM.resolveArtifact(SESSION, new ArtifactRequest(a, repositories, null)).getArtifact().getPath()
+            );
         } catch (RepositoryException e) {
             return null;
         }

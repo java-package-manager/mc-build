@@ -50,10 +50,9 @@ final class Classes {
     static Change access(Access access) {
         return bytes -> {
             ClassReader reader = new ClassReader(bytes);
+            if (!access.changes(reader.getClassName()) && !namesChanged(reader, access)) return bytes;
             ClassNode node = new ClassNode();
             reader.accept(node, 0);
-            boolean inner = node.innerClasses.stream().anyMatch(i -> access.ofClass(i.name, i.access) != i.access);
-            if (!inner && !access.changes(node.name)) return bytes;
             node.access = access.ofClass(node.name, node.access & ~Opcodes.ACC_SUPER) | node.access & Opcodes.ACC_SUPER;
             for (InnerClassNode i : node.innerClasses) i.access = access.ofClass(i.name, i.access);
             for (FieldNode f : node.fields) f.access = access.ofField(node.name, f.name, f.access);
@@ -65,6 +64,23 @@ final class Classes {
             for (String added : access.interfacesOf(node.name)) addInterface(node, added);
             ClassWriter writer = new ClassWriter(0);
             node.accept(writer);
+            return writer.toByteArray();
+        };
+    }
+
+    private static boolean namesChanged(ClassReader reader, Access access) {
+        ClassNode outline = new ClassNode();
+        reader.accept(outline, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG);
+        return outline.innerClasses.stream().anyMatch(i -> access.ofClass(i.name, i.access) != i.access);
+    }
+
+    /**
+     * Leaves out what methods do, for classes that others are only remapped against.
+     */
+    static Change withoutCode() {
+        return bytes -> {
+            ClassWriter writer = new ClassWriter(0);
+            new ClassReader(bytes).accept(writer, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG);
             return writer.toByteArray();
         };
     }

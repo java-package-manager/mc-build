@@ -13,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -71,20 +70,35 @@ record Production(IMappingProvider names, Map<String, String> manifest, boolean 
         }
     }
 
+    /**
+     * Reads the first line. The names, which are large and not needed for a jar that is finished, are read when they are
+     * asked for.
+     */
     static Production read(Path file) throws IOException {
-        try (BufferedReader in = new BufferedReader(
-                new InputStreamReader(new GZIPInputStream(Files.newInputStream(file)), StandardCharsets.UTF_8)
-        )) {
+        try (BufferedReader in = lines(file)) {
             Map<String, Object> head = Json.parse(in.readLine());
             Map<String, String> manifest = new LinkedHashMap<>();
             Json.object(head, "manifest").forEach((k, v) -> manifest.put(k, String.valueOf(v)));
-            List<String[]> lines = in.lines().map(l -> l.split("\t", -1)).toList();
             boolean named = Boolean.TRUE.equals(head.get("names"));
             return new Production(
-                    named ? out -> lines.forEach(l -> accept(l, out)) : null,
+                    named ? out -> names(file, out) : null,
                     manifest,
                     Boolean.TRUE.equals(head.get("mixins"))
             );
+        }
+    }
+
+    private static BufferedReader lines(Path file) throws IOException {
+        return new BufferedReader(
+                new InputStreamReader(new GZIPInputStream(Files.newInputStream(file)), StandardCharsets.UTF_8)
+        );
+    }
+
+    private static void names(Path file, IMappingProvider.MappingAcceptor out) {
+        try (BufferedReader in = lines(file)) {
+            in.lines().skip(1).forEach(l -> accept(l.split("\t", -1), out));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
